@@ -213,6 +213,29 @@ export function install(nonce: string) {
     chosen = undefined;
     highlight();
   };
+  function inspectStyles(target: HTMLElement) {
+    const css = getComputedStyle(target),
+      styles: Record<string, string> = {};
+    for (const name of "minHeight minWidth position flexGrow visibility overflow paddingTop paddingRight paddingBottom paddingLeft borderTopLeftRadius borderTopRightRadius borderBottomLeftRadius borderBottomRightRadius fontSize fontFamily fontWeight lineHeight letterSpacing textAlign color backgroundColor width height padding margin gap borderRadius borderWidth borderColor borderStyle opacity display flexDirection justifyContent alignItems gridTemplateColumns boxShadow objectFit objectPosition translate".split(
+      " ",
+    ))
+      styles[name] = String((css as any)[name] ?? "").slice(0, 480);
+    if (target.parentElement) {
+      const inherited = getComputedStyle(target.parentElement);
+      styles.parentTag = target.parentElement.localName;
+      styles.parentFont = inherited.fontFamily.slice(0, 480);
+      styles.parentColor = inherited.color;
+    }
+    for (const axis of ["width", "height"] as const) {
+      const specified = target.style[axis];
+      styles[axis + "Mode"] = ["100%", "auto", "fit-content"].includes(
+        specified,
+      )
+        ? specified
+        : "px";
+    }
+    return styles;
+  }
   function pick(
     target: HTMLElement,
     additive = false,
@@ -225,12 +248,7 @@ export function install(nonce: string) {
     chosen = target;
     old = target.getAttribute("style");
     highlight(target);
-    const css = getComputedStyle(target);
-    const styles: Record<string, string> = {};
-    for (const name of "fontSize fontFamily fontWeight lineHeight letterSpacing textAlign color backgroundColor width height padding margin gap borderRadius borderWidth borderColor borderStyle opacity display flexDirection justifyContent alignItems gridTemplateColumns boxShadow objectFit objectPosition translate".split(
-      " ",
-    ))
-      styles[name] = (css as any)[name];
+    const styles = inspectStyles(target);
     const key = target.dataset.canvasKey;
     parent.postMessage(
       {
@@ -624,6 +642,47 @@ export function install(nonce: string) {
       }
       highlight();
     }
+    if (
+      enabled &&
+      chosen &&
+      m.type === "align" &&
+      chosen.parentElement &&
+      chosen.dataset.canvasKey === m.key
+    ) {
+      const r = chosen.getBoundingClientRect(),
+        p = chosen.parentElement.getBoundingClientRect();
+      const [x, y] = getComputedStyle(chosen)
+        .translate.split(" ")
+        .map(parseFloat);
+      const horizontal = m.index < 3,
+        factor = (m.index % 3) / 2;
+      parent.postMessage(
+        {
+          kind: "move",
+          nonce,
+          key: m.key,
+          x: Math.round(
+            (x || 0) +
+              (horizontal ? p.left - r.left + (p.width - r.width) * factor : 0),
+          ),
+          y: Math.round(
+            (y || 0) +
+              (horizontal ? 0 : p.top - r.top + (p.height - r.height) * factor),
+          ),
+        },
+        "*",
+      );
+    }
+    if (
+      enabled &&
+      chosen &&
+      m.type === "computed" &&
+      m.key === chosen.dataset.canvasKey
+    )
+      parent.postMessage(
+        { kind: "computed", styles: inspectStyles(chosen), key: m.key, nonce },
+        "*",
+      );
     if (enabled && chosen && m.type === "preview") {
       for (const el of extras.keys()) Object.assign(el.style, m.style);
       Object.assign(chosen.style, m.style);

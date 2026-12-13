@@ -66,7 +66,65 @@ try {
     await click("fit");
     await ui.getByText("Холст сохранён", { exact: false }).waitFor();
     assert.ok(await field("panel").isHidden());
-    if (process.argv[4] === "studio") {
+    if (process.argv[4] === "inspector") {
+      await page.setViewportSize({ width: 1150, height: 875 });
+      await home.locator("h1").click({ position: { x: 40, y: 20 } });
+      await field("prop-text").waitFor();
+      await ui.locator('#layers [data-tag="section"]').click();
+      await field("prop-minHeight").waitFor();
+      const shot = async (n) =>
+        field("panel").screenshot({ path: "docs/inspector-" + n + ".png" });
+      await shot("properties");
+      await ui.locator('.align-bar button[title="Слева"]').click();
+      await field("prop-dx").evaluate((e) => e.value);
+      await ui.locator('button[title="Дополнительные поля · Размер"]').click();
+      await field("prop-minWidth").fill("133");
+      await ui.locator('button[title="Дополнительные поля · Размер"]').click();
+      await click("code");
+      await field("css-view").getByText("font-family").waitFor();
+      await shot("code");
+      await click("tweaks");
+      const token = ui.locator('#variables input[aria-label="--accent"]');
+      await token.waitFor();
+      await shot("tweaks");
+      await token.fill("#abc123");
+      await token.press("Enter");
+      await ui.getByText("Сохранено · --accent").waitFor();
+      assert.match(
+        await readFile(
+          join(dir, ".design-canvas/projects/nexus/src/tokens.css"),
+          "utf8",
+        ),
+        /#abc123/,
+      );
+      await click("properties");
+      await ui.locator('#layers [data-tag="section"]').click();
+      await ui.locator('button[title="Дополнительные поля · Размер"]').click();
+      await field("prop-minWidth").fill("133");
+      await field("prop-paddingTop").fill("21");
+      await field("prop-minHeight").fill("202");
+      await field("prop-flexGrow").fill("2");
+      await field("mode-width").selectOption("fit-content");
+      await field("prop-position").selectOption("relative");
+      await ui.locator(".opacity-box input[type=number]").fill("80");
+      await ui.locator(".segments button[title=dotted]").click();
+      await shot("appearance");
+      await click("apply");
+      await field("prop-w").waitFor();
+      const result = await readFile(file, "utf8");
+      for (const rule of [
+        "minWidth:133",
+        "paddingTop:21",
+        "minHeight:202",
+        "flexGrow:2",
+        'width:"fit-content"',
+        'position:"relative"',
+        "opacity:0.8",
+        'borderStyle:"dotted"',
+      ])
+        assert.ok(result.includes(rule), rule);
+      console.log("PASS inspector layout / code / token / applied TSX");
+    } else if (process.argv[4] === "studio") {
       await testStudio({
         page,
         ui,
@@ -111,7 +169,7 @@ try {
         await undoEdit();
         await heading.click({ ...pos, button: "right" });
         await ui.getByText("Код слоя", { exact: true }).click();
-        await field("source").waitFor();
+        await field("css-view").waitFor();
         await click("properties");
         const box = await heading.boundingBox();
         await page.mouse.move(box.x + 32, box.y + 13);
@@ -147,6 +205,7 @@ try {
         await home.locator("h1").click({ position: { x: 40, y: 20 } });
         await field("prop-text").waitFor();
         await click("code");
+        await ui.locator("#tsx summary").click();
         assert.match(await field("source").innerText(), /Home\.tsx:\d+\s+<h1/);
         const paragraph = ui.locator('#layers [data-tag="p"]').first();
         await paragraph.click({ modifiers: ["Shift"] });

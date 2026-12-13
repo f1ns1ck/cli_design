@@ -73,6 +73,7 @@ export function properties(
   flushLayout: () => Promise<void>,
   canvasBridge?: CanvasBridge,
   appClient?: App,
+  refreshFrames?: () => Promise<void>,
 ) {
   const panel = get("panel"),
     fields = get("fields"),
@@ -179,8 +180,17 @@ export function properties(
     for (const b of get("tabs").children)
       b.setAttribute("aria-pressed", String(name === b.id));
     fields.hidden = name !== "properties";
-    source.hidden = name !== "code";
-    presets.hidden = name !== "tweaks";
+    panel.dataset.tab = name;
+    get("code-view").hidden = name !== "code";
+    get("tweak-view").hidden = name !== "tweaks";
+    get("actions").hidden =
+      history || name === "code" || (name === "tweaks" && !pick);
+    select.hidden = tree.hidden = history || name === "tweaks";
+    if (name === "tweaks") void variables();
+    if (name === "code" && pick)
+      for (const f of frames.keys())
+        if (f.parentElement?.dataset.id === id)
+          post(f, { type: "computed", key: pick.key });
     panel.querySelector(".scroll")!.scrollTop = 0;
   }
   for (const name of ["properties", "code", "tweaks"])
@@ -268,7 +278,36 @@ export function properties(
         );
       };
       btn.title = item.label;
-      btn.append(make("span", item.tag), document.createTextNode(item.label));
+      const names: Record<string, string> = {
+        section: "Section",
+        div: "Group",
+        header: "Header",
+        main: "Main",
+        footer: "Footer",
+        p: "Text",
+        img: "Image",
+        a: "Link",
+        button: "Button",
+        svg: "Vector",
+        nav: "Nav",
+        article: "Article",
+      };
+      const icon = /^(h[1-6]|span|strong|em|small|p)$/.test(item.tag)
+        ? "T"
+        : item.tag === "img"
+          ? "▧"
+          : item.tag === "button"
+            ? "▭"
+            : item.tag === "a"
+              ? "↗"
+              : item.tag === "svg"
+                ? "◇"
+                : "#";
+      btn.append(
+        make("i", icon),
+        make("span", names[item.tag] ?? item.tag),
+        document.createTextNode(item.label),
+      );
       btn.setAttribute(
         "aria-pressed",
         String(
@@ -301,6 +340,141 @@ export function properties(
     layers
       .querySelector('[aria-pressed="true"]')
       ?.scrollIntoView({ block: "nearest" });
+  }
+  async function variables() {
+    const area = get("variables"),
+      boardId = id,
+      stamp = epoch,
+      data = current();
+    get<HTMLDetailsElement>("quick").open = group.length > 1;
+    get("quick").hidden = !pick;
+    area.textContent = "Загрузка…";
+    if (!data) return;
+    try {
+      const info = await call("canvas_tokens", {
+        artboardId: boardId,
+        expectedRevision: data.revision,
+      });
+      if (stamp !== epoch || id !== boardId) return;
+      area.replaceChildren();
+      if (!info.items.length)
+        area.textContent = "В :root нет доступных переменных";
+      for (const { name, value } of info.items) {
+        const line = make("div"),
+          title = make("span", name.slice(2)),
+          box = make("div"),
+          text = make("input");
+        line.className = "variable";
+        box.className = "value-box";
+        title.title = info.path + " · " + name;
+        text.value = value.startsWith("#") ? value.toUpperCase() : value;
+        text.setAttribute("aria-label", name);
+        const confirm = button("✓", () =>
+          guard(async () => {
+            await transaction(async (p) => {
+              const r = await call("canvas_tokens", {
+                artboardId: boardId,
+                expectedRevision: p.revision,
+                patch: { name, value: text.value, checksum: info.checksum },
+              });
+              remember(r.undo);
+            });
+            board();
+            await refreshFrames?.();
+            tab("tweaks");
+            message("Сохранено · " + name);
+          }),
+        );
+        confirm.title = "Сохранить " + name;
+        confirm.hidden = true;
+        const swatch = make("input");
+        if (value.startsWith("#")) {
+          swatch.type = "color";
+          swatch.value = value;
+          swatch.setAttribute("aria-label", "Цвет " + name);
+          swatch.oninput = () => {
+            text.value = swatch.value.toUpperCase();
+            confirm.hidden = false;
+          };
+          box.append(swatch);
+        }
+        text.oninput = () => {
+          confirm.hidden = false;
+          if (/^#[a-f0-9]{6}$/i.test(text.value)) swatch.value = text.value;
+        };
+        text.onkeydown = (e) => {
+          if (e.key === "Enter" && !confirm.hidden) confirm.click();
+        };
+        box.append(text, confirm);
+        line.append(title, box);
+        area.append(line);
+      }
+    } catch (e) {
+      if (stamp === epoch) area.textContent = String(e);
+    }
+  }
+  function showCSS(styles: Record<string, string>) {
+    const area = get("css-view");
+    const title = make(
+      "div",
+      pickHint
+        ? "<" + pickHint.tag + ">  " + (pick?.visible ?? "").slice(0, 55)
+        : "CSS",
+    );
+    title.className = "code-title";
+    const css = make("pre");
+    for (const key of [
+      "display",
+      "position",
+      "width",
+      "height",
+      "minHeight",
+      "flexGrow",
+      "padding",
+      "margin",
+      "gap",
+      "overflow",
+      "borderRadius",
+      "backgroundColor",
+      "opacity",
+      "fontSize",
+      "fontWeight",
+      "lineHeight",
+      "letterSpacing",
+      "textAlign",
+      "boxShadow",
+      "translate",
+    ]) {
+      const v = styles[key];
+      if (
+        !v ||
+        ["normal", "none", "static", "rgba(0, 0, 0, 0)", "visible"].includes(
+          v,
+        ) ||
+        (v === "0px" && key !== "minHeight") ||
+        (key === "opacity" && v === "1") ||
+        (key === "flexGrow" && v === "0")
+      )
+        continue;
+      css.textContent +=
+        key.replace(/[A-Z]/g, (c) => "-" + c.toLowerCase()) + ": " + v + ";\n";
+    }
+    area.replaceChildren(title, css);
+    if (styles.parentTag) {
+      area.append(make("h4", "Родитель  <" + styles.parentTag + ">"));
+      for (const [key, val] of [
+        ["font-family", styles.parentFont],
+        ["color", styles.parentColor],
+      ]) {
+        const row = make("div"),
+          v = make("span", key === "color" ? color(val).toUpperCase() : val);
+        row.className = "variable";
+        v.title = val;
+        if (key === "color") v.style.borderLeft = "14px solid " + color(val);
+        row.append(make("span", key), v);
+        area.append(row);
+      }
+    }
   }
   function quick() {
     presets.replaceChildren(
@@ -445,6 +619,9 @@ export function properties(
   function clear() {
     dismiss();
     group = [];
+    fields.className = "";
+    get("css-view").replaceChildren();
+    get<HTMLDetailsElement>("tsx").open = false;
     tree.hidden = get("tabs").hidden = history;
     source.textContent = presets.textContent =
       "Выберите слой на странице или в дереве.";
@@ -1210,6 +1387,20 @@ export function properties(
   get("history").onclick = showHistory;
   window.addEventListener("message", (e) => {
     if (e.origin !== "null" || !current()) return;
+    if (e.data?.kind === "computed" && pick && pick.key === e.data.key) {
+      for (const [f, nonce] of frames)
+        if (
+          f.contentWindow === e.source &&
+          nonce === e.data.nonce &&
+          f.parentElement?.dataset.id === id &&
+          e.data.styles &&
+          Object.values(e.data.styles).every(
+            (v) => typeof v === "string" && v.length <= 512,
+          )
+        )
+          showCSS(e.data.styles);
+      return;
+    }
     if (e.data?.kind === "navigate" && tool === "play") {
       for (const [frame, nonce] of frames)
         if (
@@ -1425,6 +1616,8 @@ export function properties(
       panel.hidden = false;
       settings(false);
       inspect.setAttribute("aria-pressed", "true");
+      const keepCode =
+        panel.dataset.tab === "code" && !e.data.additive && !e.data.intent;
       clear();
       id = frame.parentElement!.dataset.id!;
       select.value = id;
@@ -1460,6 +1653,8 @@ export function properties(
         element(frame, selection, hint, styles, repeat);
         quick();
         pickHint = hint;
+        showCSS(styles);
+        if (keepCode) tab("code");
         contextual(frame, e.data);
         if (!askComposer.hidden) renderAskSummary();
       });
@@ -1475,6 +1670,7 @@ export function properties(
       text?: string;
       alt?: string;
       link?: string;
+      href?: string;
     },
     styles: Record<string, string>,
     repeat: boolean,
@@ -1518,13 +1714,36 @@ export function properties(
         );
       return;
     }
-    heading(
-      "<" + tag + "> · " + hint.path.split("/").pop() + " · " + hint.line,
-    );
-    row(
-      button("↑ Родитель", () => post(frame, { type: "up" })),
-      button("К рамке", board),
-    );
+    fields.className = "inspector";
+    const align = make("div");
+    align.className = "align-bar";
+    [
+      "Слева",
+      "По центру горизонтали",
+      "Справа",
+      "Сверху",
+      "По центру вертикали",
+      "Снизу",
+    ].forEach((title, index) => {
+      const b = button("", () =>
+        post(frame, { type: "align", index, key: selection.key }),
+      );
+      b.title = title;
+      b.setAttribute("aria-label", title);
+      const x = [4, 12, 20][index % 3];
+      b.innerHTML =
+        '<svg viewBox="0 0 24 24"><g transform="rotate(' +
+        (index > 2 ? 90 : 0) +
+        ' 12 12)"><path d="M' +
+        x +
+        ' 3v18"/><rect x="' +
+        (index % 3 === 0 ? 6 : index % 3 === 1 ? 5 : 4) +
+        '" y="6" width="14" height="4"/><rect x="' +
+        (index % 3 === 0 ? 6 : index % 3 === 1 ? 8 : 10) +
+        '" y="14" width="8" height="4"/></g></svg>';
+      align.append(b);
+    });
+    fields.append(align);
     const link = make("select"),
       linkLabel = make("label", "Переход в режиме ▶");
     link.id = "screen-link";
@@ -1538,18 +1757,22 @@ export function properties(
       patch.link = link.value;
     };
     linkLabel.append(link);
-    row(linkLabel);
+    const warnings = make("div");
     if (!hint.path.includes("/pages/"))
-      note("Общий компонент. Правка затронет страницы с этим компонентом.");
+      warnings.append(
+        make("p", "Общий компонент. Изменения затронут все экземпляры."),
+      );
     if (repeat)
-      note("Повторяющийся шаблон. Изменения затронут все его экземпляры.");
+      warnings.append(
+        make("p", "Повторяющийся шаблон. Изменения затронут все экземпляры."),
+      );
     if (
       current()!.layout.boards.filter(
         (b) =>
           b.entry === current()!.layout.boards.find((x) => x.id === id)?.entry,
       ).length > 1
     )
-      note("Общий исходник для нескольких рамок.");
+      warnings.append(make("p", "Общий исходник для нескольких рамок."));
     share.onclick = () =>
       guard(async () => {
         await call("canvas_set_selection", { selection });
@@ -1592,6 +1815,23 @@ export function properties(
       );
       const e = label.lastElementChild as HTMLInputElement;
       if (e.type === "number") e.step = "any";
+      if (
+        [
+          "width",
+          "height",
+          "minHeight",
+          "minWidth",
+          "padding",
+          "borderRadius",
+          "gap",
+          "margin",
+          "borderWidth",
+          "fontSize",
+          "lineHeight",
+          "letterSpacing",
+        ].includes(name)
+      )
+        label.classList.add("px-field");
       if (name === "opacity") e.step = ".05";
       e.oninput = () => {
         if (!e.value) return;
@@ -1601,7 +1841,8 @@ export function properties(
           type: "preview",
           style: {
             [name]:
-              typeof v === "number" && !["opacity", "fontWeight"].includes(name)
+              typeof v === "number" &&
+              !["opacity", "fontWeight", "flexGrow"].includes(name)
                 ? v + "px"
                 : v,
           },
@@ -1609,6 +1850,8 @@ export function properties(
       };
       return label;
     }
+    if (hint.text === undefined && !["img", "svg"].includes(tag))
+      heading("Типографика");
     if (hint.text !== undefined) {
       heading("Текст");
       row(input("text", "Содержание", hint.text, "textarea"));
@@ -1716,9 +1959,345 @@ export function properties(
           };
       }
     }
-    heading("Размер и положение");
-    note("Перетащите выбранный элемент на странице или задайте сдвиг.");
-    row(field("width", "Ширина"), field("height", "Высота"));
+    const rest = Array.from(fields.children).slice(1);
+    for (const el of rest) el.remove();
+    function size(axis: "width" | "height", title: string) {
+      const label = field(axis, title),
+        num = label.lastElementChild as HTMLInputElement,
+        mode = make("select");
+      mode.id = "mode-" + axis;
+      mode.setAttribute("aria-label", title + " · режим");
+      for (const [text, value] of [
+        ["Fixed", "px"],
+        ["Hug", "fit-content"],
+        ["Fill", "100%"],
+        ["Auto", "auto"],
+      ])
+        mode.append(new Option(text, value));
+      mode.value = styles[axis + "Mode"] || "px";
+      mode.onchange = () => {
+        if (mode.value === "px") num.dispatchEvent(new Event("input"));
+        else {
+          style[axis] = mode.value;
+          post(frame, { type: "preview", style: { [axis]: mode.value } });
+        }
+      };
+      num.addEventListener("input", () => (mode.value = "px"));
+      row(label, mode);
+    }
+    function expandable(title: string) {
+      const h = make("h4", title),
+        more = make("div");
+      more.hidden = true;
+      more.className = "more-fields";
+      const plus = button("+", () => {
+        more.hidden = !more.hidden;
+        plus.textContent = more.hidden ? "+" : "−";
+        plus.setAttribute("aria-expanded", String(!more.hidden));
+      });
+      plus.title = "Дополнительные поля · " + title;
+      plus.setAttribute("aria-expanded", "false");
+      h.append(plus);
+      fields.append(h);
+      return more;
+    }
+    const sizeMore = expandable("Размер");
+    size("width", "Ширина");
+    size("height", "Высота");
+    row(field("minHeight", "Мин. высота"));
+    row(
+      field("position", "Позиция", [
+        "static",
+        "relative",
+        "absolute",
+        "fixed",
+        "sticky",
+      ]),
+    );
+    row(field("flexGrow", "Рост"));
+    sizeMore.append(field("minWidth", "Мин. ширина"));
+    fields.append(sizeMore);
+    const layoutMore = expandable("Компоновка");
+    row(
+      field("display", "Режим", [
+        "block",
+        "flex",
+        "grid",
+        "inline-block",
+        "inline-flex",
+        "inline",
+      ]),
+    );
+    function individual(
+      key: string,
+      title: string,
+      keys: string[],
+      labels: string[],
+      expanded = false,
+    ) {
+      const label = field(key, title),
+        num = label.lastElementChild as HTMLInputElement;
+      const grid = make("div");
+      grid.className = "individual";
+      grid.hidden = !expanded;
+      const toggle = button("⛶", () => {
+        grid.hidden = !grid.hidden;
+        toggle.setAttribute("aria-pressed", String(!grid.hidden));
+      });
+      toggle.title = "По отдельности";
+      toggle.setAttribute("aria-pressed", String(expanded));
+      const inputs = keys.map((k, i) => {
+        const part = field(k, labels[i]),
+          input = part.lastElementChild as HTMLInputElement;
+        part.title = labels[i];
+        grid.append(part);
+        input.addEventListener("input", () => {
+          num.value = "";
+          num.placeholder = "Раздельно";
+          for (const [j, key] of keys.entries())
+            if (inputs[j].value !== "") style[key] = Number(inputs[j].value);
+          delete style[key];
+        });
+        return input;
+      });
+      if (new Set(inputs.map((n) => n.value)).size > 1) {
+        num.value = "";
+        num.placeholder = "Раздельно";
+      }
+      num.addEventListener("input", () => {
+        for (const [i, k] of keys.entries()) {
+          delete style[k];
+          inputs[i].value = num.value;
+        }
+      });
+      row(label, toggle);
+      fields.append(grid);
+    }
+    individual(
+      "padding",
+      "Отступы",
+      ["paddingTop", "paddingRight", "paddingBottom", "paddingLeft"],
+      ["Верх", "Справа", "Низ", "Слева"],
+      true,
+    );
+    if (container) {
+      if (["grid", "inline-flex", "flex"].includes(styles.display))
+        row(field("gap", "Интервал"));
+      if (["flex", "inline-flex", "grid"].includes(styles.display))
+        row(
+          field("alignItems", "Поперёк", [
+            "stretch",
+            "center",
+            "flex-start",
+            "flex-end",
+          ]),
+        );
+    }
+    if (!get("prop-gap")) layoutMore.append(field("gap", "Интервал"));
+    layoutMore.append(
+      field("flexDirection", "Направление", ["row", "column"]),
+      field("justifyContent", "По оси", [
+        "flex-start",
+        "center",
+        "flex-end",
+        "space-between",
+      ]),
+    );
+    if (!get("prop-alignItems"))
+      layoutMore.append(
+        field("alignItems", "Поперёк", [
+          "stretch",
+          "center",
+          "flex-start",
+          "flex-end",
+        ]),
+      );
+    fields.append(layoutMore);
+    const appearanceMore = expandable("Оформление");
+    function swatch(key: string, title: string) {
+      const label = field(key, title, undefined, "color"),
+        picker = label.lastElementChild as HTMLInputElement;
+      const box = make("div"),
+        hex = make("input");
+      box.className = "value-box";
+      hex.value =
+        styles[key] === "rgba(0, 0, 0, 0)"
+          ? "None"
+          : picker.value.toUpperCase();
+      hex.setAttribute("aria-label", title + " HEX");
+      hex.maxLength = 7;
+      box.classList.toggle("no-fill", hex.value === "None");
+      picker.addEventListener("input", () => box.classList.remove("no-fill"));
+      picker.addEventListener(
+        "input",
+        () => (hex.value = picker.value.toUpperCase()),
+      );
+      hex.onchange = () => {
+        if (/^#?[0-9a-f]{6}$/i.test(hex.value)) {
+          picker.value = "#" + hex.value.replace("#", "");
+          picker.dispatchEvent(new Event("input"));
+        } else hex.value = picker.value.toUpperCase();
+      };
+      box.append(picker, hex);
+      label.append(box);
+      if (key === "backgroundColor") {
+        const reset = button("×", () => {
+          style.backgroundColor = "transparent";
+          hex.value = "None";
+          box.classList.add("no-fill");
+          post(frame, {
+            type: "preview",
+            style: { backgroundColor: "transparent" },
+          });
+        });
+        reset.title = "Без заливки";
+        box.append(reset);
+      }
+      row(label);
+    }
+    swatch("backgroundColor", "Заливка");
+    const opacity = field("opacity", "Непрозр."),
+      alpha = opacity.lastElementChild as HTMLInputElement,
+      range = make("input"),
+      percent = make("input");
+    alpha.hidden = true;
+    percent.type = "number";
+    range.type = "range";
+    for (const el of [range, percent]) {
+      el.min = "0";
+      el.max = "100";
+      el.value = String(Math.round(Number(alpha.value) * 100));
+      el.setAttribute("aria-label", "Непрозрачность %");
+      el.oninput = () => {
+        alpha.value = String(Math.min(100, Math.max(0, +el.value)) / 100);
+        alpha.dispatchEvent(new Event("input"));
+      };
+    }
+    alpha.addEventListener(
+      "input",
+      () =>
+        (range.value = percent.value = String(Math.round(+alpha.value * 100))),
+    );
+    const opacityBox = make("div");
+    opacityBox.className = "opacity-box";
+    opacityBox.append(percent, make("span", "%"), range);
+    opacity.append(opacityBox);
+    row(opacity);
+    individual(
+      "borderRadius",
+      "Радиус",
+      [
+        "borderTopLeftRadius",
+        "borderTopRightRadius",
+        "borderBottomLeftRadius",
+        "borderBottomRightRadius",
+      ],
+      ["↖", "↗", "↙", "↘"],
+    );
+    const border = field("borderStyle", "Обводка", [
+        "none",
+        "solid",
+        "dashed",
+        "dotted",
+      ]),
+      kind = border.lastElementChild as HTMLSelectElement,
+      segments = make("div");
+    kind.hidden = true;
+    segments.className = "segments";
+    for (const option of kind.options) {
+      const btn = button(option.value === "none" ? "⊘" : "", () => {
+        kind.value = option.value;
+        kind.dispatchEvent(new Event("input"));
+        for (const el of segments.children)
+          el.setAttribute("aria-pressed", String(el === btn));
+        const width = get<HTMLInputElement>("prop-borderWidth");
+        if (option.value !== "none" && !Number(width.value)) {
+          width.value = "1";
+          width.dispatchEvent(new Event("input"));
+        }
+        borderExtra.hidden = option.value === "none";
+      });
+      btn.setAttribute("aria-pressed", String(option.selected));
+      btn.title = option.value;
+      if (option.value !== "none") {
+        const line = make("i");
+        line.style.borderTop = "2px " + option.value + " currentColor";
+        btn.append(line);
+      }
+      segments.append(btn);
+    }
+    border.append(segments);
+    row(border);
+    const borderExtra = make("div");
+    borderExtra.hidden = kind.value === "none";
+    borderExtra.className = "border-extra";
+    borderExtra.append(
+      field("borderWidth", "Толщина"),
+      field("borderColor", "Цвет", undefined, "color"),
+    );
+    fields.append(borderExtra);
+    function fold(title: string, children: Element[]) {
+      const details = make("details");
+      details.append(make("summary", title), ...children);
+      fields.append(details);
+    }
+    appearanceMore.append(field("color", "Цвет текста", undefined, "color"));
+    fields.append(appearanceMore);
+    fold("Эффекты", [
+      field("boxShadow", "Тень", [
+        "none",
+        "0 4px 16px #00000026",
+        "0 12px 40px #00000040",
+      ]),
+    ]);
+    heading("Ссылка");
+    row(linkLabel);
+    if (tag === "a") {
+      row(input("href", "Адрес", hint.href ?? "", "url"));
+      const address = get<HTMLInputElement>("prop-href");
+      address.placeholder = "https://…";
+      address.oninput = () => (patch.href = address.value);
+    }
+    fold("Экспорт", [button("PNG / PDF страницы", showStudio)]);
+    const extra = make("div");
+    extra.append(
+      field("overflow", "Переполнение", [
+        "visible",
+        "hidden",
+        "auto",
+        "scroll",
+        "clip",
+      ]),
+      field("margin", "Внешний отступ"),
+    );
+    if (container) {
+      const columns = input("columns", "Столбцы Grid", 2),
+        count = columns.lastElementChild as HTMLInputElement;
+      count.oninput = () => {
+        style.gridTemplateColumns = "repeat(" + count.value + ", 1fr)";
+        post(frame, {
+          type: "preview",
+          style: { gridTemplateColumns: style.gridTemplateColumns },
+        });
+      };
+      extra.append(columns);
+    }
+    fold("Дополнительно", [extra]);
+    if (rest.length) {
+      fields.append(...rest);
+    }
+    if (hint.text !== undefined) {
+      fields.insertBefore(
+        get("prop-text").closest(".pair")!,
+        align.nextSibling,
+      );
+      const colorField = get("prop-color").closest("label")!;
+      get("prop-text").closest(".pair")!.after(colorField);
+      appearanceMore.append(
+        field("visibility", "Видимость", ["visible", "hidden"]),
+      );
+    }
+    heading("Смещение");
     const [x, y] = styles.translate.split(" ");
     row(
       input("dx", "Сдвиг X", parseInt(x) || 0),
@@ -1733,65 +2312,11 @@ export function properties(
           "px";
         post(frame, { type: "preview", style: { translate: style.translate } });
       };
-    row(field("padding", "Внутри"), field("margin", "Снаружи"));
-    heading("Оформление");
     row(
-      field("color", "Текст", undefined, "color"),
-      field("backgroundColor", "Заливка", undefined, "color"),
+      button("↑ Родитель", () => post(frame, { type: "up" })),
+      button("К рамке", board),
     );
-    row(field("opacity", "Прозрачность"), field("borderRadius", "Скругление"));
-    row(
-      field("borderWidth", "Обводка"),
-      field("borderColor", "Цвет", undefined, "color"),
-    );
-    row(
-      field("borderStyle", "Стиль", ["none", "solid", "dashed"]),
-      field("boxShadow", "Тень", [
-        "none",
-        "0 4px 16px #00000026",
-        "0 12px 40px #00000040",
-      ]),
-    );
-    if (container) {
-      heading("Компоновка");
-      row(
-        field("display", "Режим", [
-          "block",
-          "flex",
-          "grid",
-          "inline-block",
-          "inline-flex",
-          "inline",
-        ]),
-        field("gap", "Промежуток"),
-      );
-      row(
-        field("flexDirection", "Направление", ["row", "column"]),
-        field("alignItems", "Поперёк", [
-          "stretch",
-          "center",
-          "flex-start",
-          "flex-end",
-        ]),
-      );
-      row(
-        field("justifyContent", "По оси", [
-          "flex-start",
-          "center",
-          "flex-end",
-          "space-between",
-        ]),
-      );
-      row(input("columns", "Столбцы Grid", 2));
-      get("prop-columns").oninput = (e) => {
-        style.gridTemplateColumns =
-          "repeat(" + (e.target as HTMLInputElement).value + ", 1fr)";
-        post(frame, {
-          type: "preview",
-          style: { gridTemplateColumns: style.gridTemplateColumns },
-        });
-      };
-    }
+    fields.append(warnings);
     const del = button("Удалить", () => {
       if (del.textContent === "Удалить") {
         del.textContent = "Подтвердить";

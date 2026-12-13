@@ -24,16 +24,30 @@ export const styles = z
     letterSpacing: offset,
     textAlign: z.enum(["left", "center", "right", "justify"]),
     color,
-    backgroundColor: color,
-    width: px,
-    height: px,
+    backgroundColor: z.union([color, z.literal("transparent")]),
+    width: z.union([px, z.enum(["auto", "fit-content", "100%"])]),
+    height: z.union([px, z.enum(["auto", "fit-content", "100%"])]),
+    minHeight: px,
+    minWidth: px,
+    flexGrow: z.number().min(0).max(100),
+    position: z.enum(["static", "relative", "absolute", "sticky", "fixed"]),
+    visibility: z.enum(["visible", "hidden"]),
+    overflow: z.enum(["visible", "hidden", "auto", "scroll", "clip"]),
+    paddingTop: px,
+    paddingRight: px,
+    paddingBottom: px,
+    paddingLeft: px,
+    borderTopLeftRadius: px,
+    borderTopRightRadius: px,
+    borderBottomLeftRadius: px,
+    borderBottomRightRadius: px,
     padding: px,
     margin: offset,
     gap: px,
     borderRadius: px,
     borderWidth: px,
     borderColor: color,
-    borderStyle: z.enum(["solid", "dashed", "none"]),
+    borderStyle: z.enum(["solid", "dashed", "dotted", "none"]),
     opacity: z.number().min(0).max(1),
     display: z.enum([
       "block",
@@ -79,6 +93,11 @@ export const change = z.strictObject({
   link: z
     .string()
     .regex(/^(?:[a-z][a-z0-9-]{0,39})?$/)
+    .optional(),
+  href: z
+    .string()
+    .max(2048)
+    .refine((v) => v === "" || (/^https?:\/\//i.test(v) && URL.canParse(v)))
     .optional(),
   targetKey: z
     .string()
@@ -184,6 +203,7 @@ export function locate(
     tag,
     id: literal(attr(open, "data-design-id")?.initializer),
     text: txt?.text.trim(),
+    href: literal(attr(open, "href")?.initializer),
     link: literal(attr(open, "data-design-link")?.initializer),
     alt: literal(attr(open, "alt")?.initializer),
   };
@@ -290,6 +310,10 @@ export function locate(
               json(p.text ?? "Кнопка") +
               "}</button>";
       return code.slice(0, at) + added + code.slice(at);
+    }
+    if (p.href !== undefined) {
+      if (tag !== "a") throw Error("NOT_ANCHOR");
+      attribute("href", json(p.href));
     }
     if (p.link !== undefined) attribute("data-design-link", json(p.link));
     if (p.text !== undefined) {
