@@ -61,7 +61,15 @@ it("marquee-selects boards and drawn shapes, moves and resizes objects", () => {
   const objs: CanvasObject[] = [
     { id: "r1", kind: "rect", x: 50, y: 50, w: 120, h: 80 },
     { id: "a1", kind: "arrow", x1: 200, y1: 100, x2: 320, y2: 180 },
-    { id: "s1", kind: "section", x: 1400, y: 100, w: 300, h: 200, label: "Sec" },
+    {
+      id: "s1",
+      kind: "section",
+      x: 1400,
+      y: 100,
+      w: 300,
+      h: 200,
+      label: "Sec",
+    },
   ];
   const hits = marqueeHits(startLayout.boards, objs, {
     x: 0,
@@ -135,5 +143,6 @@ it("ships shapes menu, Ask composer, and preview host permissions properly", asy
   expect(appHtml).not.toContain("allow-same-origin");
 
   const previewCjs = await readFile("plugin/dist/preview.cjs", "utf8");
-  expect(previewCjs).toContain('sandbox="allow-scripts allow-same-origin"');
+  expect(previewCjs.includes('sandbox="allow-scripts"')).toBe(true);
+  expect(previewCjs.includes("allow-scripts allow-same-origin")).toBe(false);
 });

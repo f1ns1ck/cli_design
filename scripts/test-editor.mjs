@@ -82,18 +82,89 @@ try {
     assert.equal(await field("hand").getAttribute("aria-pressed"), "true");
     assert.equal(await home.locator("body").count(), 1);
     await hover.waitFor({ state: "hidden" });
+    const blank = () => field("stage").click({ position: { x: 52, y: 85 } });
+    const inline = ui.locator(".co-inline-editor");
     await click("text");
+    await blank();
+    await inline.fill("Отмена");
+    await inline.press("Escape");
+    assert.equal(await ui.getByText("Отмена", { exact: true }).count(), 0);
+    await click("text");
+    await blank();
+    await inline.fill("Личная заметка");
+    await inline.press("Enter");
+    assert.equal(await field("arrow").getAttribute("aria-pressed"), "true");
+    assert.equal(await field("text").getAttribute("aria-pressed"), "false");
+    const note = ui.getByText("Личная заметка", { exact: true });
+    await note.waitFor();
+    await page.keyboard.press("Control+z");
+    await note.waitFor({ state: "detached" });
+    await page.keyboard.press("Control+Shift+z");
+    await note.waitFor();
+    await click("ask");
+    assert.doesNotMatch(
+      await field("ask-summary").innerText(),
+      /Личная заметка/,
+    );
+    await click("ask-close");
     await home.locator("p").click();
     await field("prop-text").waitFor();
-    assert.ok(
-      await field("prop-text").evaluate((el) => document.activeElement === el),
+    await click("ask");
+    await ui.getByText("Выбор сохранён", { exact: false }).waitFor();
+    assert.doesNotMatch(
+      await field("ask-summary").innerText(),
+      /Личная заметка/,
+    );
+    await field("ask-note").fill("Измени цвет");
+    await click("ask-submit");
+    await field("ask-fallback").waitFor();
+    assert.match(await field("ask-fallback").inputValue(), /Измени цвет/);
+    await click("ask-close");
+    await click("close");
+    await page.keyboard.press("r");
+    await blank();
+    assert.equal(await field("arrow").getAttribute("aria-pressed"), "true");
+    await click("ask");
+    assert.match(await field("ask-summary").innerText(), /\[rect\]/);
+    await click("ask-submit");
+    await field("ask-fallback").waitFor();
+    const selectionState = (await tool("canvas_get_selection"))
+      .structuredContent;
+    assert.equal(selectionState.selection, null);
+    assert.equal(selectionState.canvas.annotationIds.length, 1);
+    assert.doesNotMatch(
+      await field("ask-summary").innerText(),
+      /Личная заметка/,
+    );
+    await click("ask-close");
+    console.log(
+      "PASS T/Escape, Ctrl+Z/redo, shape reset, isolated Ask Codex context, manual copy",
     );
     await page.keyboard.press("Escape");
     await field("panel").waitFor({ state: "hidden" });
     await click("menu");
     await field("prompt").waitFor();
     await click("menu");
-    await click("inspect");
+    await ui.locator('[data-id="home"] > div').click();
+    const handle = ui.locator('[data-id="home"] > .handle');
+    await handle.waitFor();
+    const corner = await handle.boundingBox();
+    const resized = page.waitForResponse(
+      (r) =>
+        r.url().endsWith("/call") &&
+        r.request().postDataJSON().name === "canvas_set_layout" &&
+        r.request().postDataJSON().arguments.layout.boards[0].w !== 960,
+    );
+    await page.mouse.move(corner.x + 5, corner.y + 5);
+    await page.mouse.down();
+    await page.mouse.move(corner.x + 15, corner.y + 5, { steps: 4 });
+    await page.mouse.up();
+    await ui.getByText("Home · 960 × 701").waitFor({ state: "detached" });
+    const resizedData = (await (await resized).json()).structuredContent;
+    assert.ok(resizedData.layout.boards[0].w > 960);
+    await ui
+      .getByText("Холст сохранён · v" + resizedData.revision, { exact: true })
+      .waitFor();
     await field("prop-w").fill("980");
     await click("apply");
     await ui.getByText("Home · 980 × 701").waitFor();
@@ -111,6 +182,7 @@ try {
     await ui.getByText("Выбор сохранён", { exact: false }).waitFor();
     const shared = (await tool("canvas_get_selection")).structuredContent;
     assert.equal(shared.hint.tag, "h1");
+    await click("ask-close");
     await field("prop-text").fill("Редактор {React} <тест>");
     await field("prop-fontSize").fill("56");
     await click("apply");

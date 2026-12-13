@@ -4,7 +4,7 @@ import { App } from "@modelcontextprotocol/ext-apps";
 import type { Project } from "../contracts";
 import { fixture } from "../preview-runtime/fixtures";
 
-const app = new App({ name: "AI Design Canvas", version: "0.3.1" });
+const app = new App({ name: "AI Design Canvas", version: "0.3.5" });
 const el = <T extends HTMLElement = HTMLElement>(id: string) =>
   document.getElementById(id) as T;
 const world = el("world"),
@@ -61,7 +61,7 @@ let pending: Layout | undefined,
 function schedule(layout: Layout) {
   pending = layout;
   window.clearTimeout(timer);
-  timer = window.setTimeout(flush, 320);
+  timer = window.setTimeout(() => flush(), 320);
 }
 import { properties } from "./properties";
 function probeBoard(boardId: string, x: number, y: number) {
@@ -73,7 +73,12 @@ function probeBoard(boardId: string, x: number, y: number) {
   if (!nonce) return;
   frame.contentWindow?.postMessage({ type: "probe", nonce, x, y }, "*");
 }
-const canvas = createCanvas(add, schedule, probeBoard);
+const canvas = createCanvas(
+  add,
+  schedule,
+  () => editor.choose("arrow"),
+  probeBoard,
+);
 const editor = properties(
   canvas.focus,
   canvas.setTool,
@@ -86,7 +91,7 @@ const editor = properties(
       throw Error("Дождитесь сохранения");
     save.disabled = ping.disabled = true;
     try {
-      await flush();
+      await flush(true);
       if (!current) throw Error("Нет проекта");
       await fn(current);
       show(await call("canvas_ping"));
@@ -94,24 +99,37 @@ const editor = properties(
       save.disabled = ping.disabled = false;
     }
   },
+  async () => {
+    if (writing || ping.disabled) throw Error("Дождитесь сохранения");
+    await flush(true);
+  },
   canvas,
   app,
 );
-async function flush() {
+async function flush(strict = false) {
   if (!pending || !current || writing) return;
   writing = true;
   const layout = pending;
   pending = undefined;
   try {
+    const previous = current.layout;
     current = await call("canvas_set_layout", {
       layout,
       expectedRevision: current.revision,
     });
+    if (
+      JSON.stringify([previous.boards, previous.annotations ?? []]) !==
+      JSON.stringify([layout.boards, layout.annotations ?? []])
+    )
+      editor.remember(previous);
     editor.sync(current);
     if (!dirty) status.textContent = "Холст сохранён · v" + current.revision;
   } catch (error) {
     pending = undefined;
-    status.textContent = String(error) + " · Обновите холст через Ping";
+    canvas.load(current.layout);
+    status.textContent =
+      String(error) + " · Не сохранено. Обновите холст через Ping";
+    if (strict) throw error;
   } finally {
     writing = false;
     if (pending) schedule(pending);
@@ -168,7 +186,7 @@ async function run(fn: () => Promise<void>) {
   }
   save.disabled = ping.disabled = true;
   try {
-    await flush();
+    await flush(true);
     await fn();
   } catch (e) {
     status.textContent = String(e);
@@ -300,7 +318,10 @@ async function poll() {
         data.id === current.id &&
         data.revision >= current.revision
       ) {
-        if (data.revision > current.revision) show(data);
+        if (data.revision > current.revision) {
+          editor.externalChange();
+          show(data);
+        }
         await render(data);
         delay = 900;
       }

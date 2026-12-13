@@ -113,7 +113,7 @@ export function install(nonce: string) {
         ))
     )
       return;
-    if (/^(Escape|Delete|Backspace|Key[VHTFPROLAGSC])$/.test(e.code))
+    if (/^(Escape|Key[VHTFPROLAGS])$/.test(e.code))
       parent.postMessage({ kind: "shortcut", nonce, code: e.code }, "*");
   });
   window.addEventListener(

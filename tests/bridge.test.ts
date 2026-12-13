@@ -14,6 +14,8 @@ it("binds only loopback, rejects foreign origins, frames and missing credentials
     expect((await fetch(origin)).status).toBe(403);
     const headers = { "Sec-Fetch-Site": "none", "Sec-Fetch-Dest": "document" };
     const html = await (await fetch(origin, { headers })).text();
+    expect(html).toContain('sandbox="allow-scripts"');
+    expect(html).not.toContain('allow-same-origin');
     const token = html.match(/const sessionKey="([a-f0-9]{48})"/)?.[1];
     expect(!!token).toBe(true);
     const post = (key: string, from: string, name: string) =>

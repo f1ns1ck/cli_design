@@ -69,6 +69,7 @@ export function properties(
   current: () => Project | undefined,
   call: Request,
   transaction: Transaction,
+  flushLayout: () => Promise<void>,
   canvasBridge?: CanvasBridge,
   appClient?: App,
 ) {
@@ -85,8 +86,9 @@ export function properties(
     history = false,
     epoch = 0,
     base = 0;
-  let undo: string[] = [],
-    redo: string[] = [],
+  type Step = string | Layout;
+  let undo: Step[] = [],
+    redo: Step[] = [],
     projectId = "";
   const message = (s: string) => {
     status.textContent = s;
@@ -175,7 +177,7 @@ export function properties(
         n.dataset.id === id && !history && !panel.hidden,
       );
   }
-  function remember(key: string) {
+  function remember(key: Step) {
     undo = [...undo, key].slice(-18);
     redo = [];
   }
@@ -282,9 +284,8 @@ export function properties(
             items.push(copy);
           } else items.splice(i, 1);
           const args = { expectedRevision: p.revision };
-          const saved = await call("canvas_snapshot", args);
           await call("canvas_set_layout", { ...args, layout });
-          remember(saved.snapshotId);
+          remember(p.layout);
         }),
       );
     apply.onclick = () => save("edit");
@@ -421,18 +422,23 @@ export function properties(
         else if (a.kind === "frame" || a.kind === "section")
           parts.push(`• [${a.kind}] "${a.label ?? a.kind}" (${a.w}×${a.h})`);
         else if (isSegmentObject(a))
-          parts.push(
-            `• [${a.kind}] (${a.x1}, ${a.y1}) → (${a.x2}, ${a.y2})`,
-          );
+          parts.push(`• [${a.kind}] (${a.x1}, ${a.y1}) → (${a.x2}, ${a.y2})`);
         else parts.push(`• [${a.kind}] (${a.w}×${a.h} @ ${a.x}, ${a.y})`);
       }
     }
+    get("ask-submit").textContent = appClient?.getHostCapabilities()?.message
+      ? "Передать в Codex"
+      : "Подготовить для чата";
+    get("ask-fallback").hidden = true;
     askSummary.textContent =
       parts.length > 0
         ? parts.join("\n")
         : "Выберите элемент внутри рамки (кликом в режиме V) или объекты на холсте.";
     askSummary.style.whiteSpace = "pre-wrap";
   }
+  get("stage").addEventListener("lostpointercapture", () => {
+    if (!askComposer.hidden) renderAskSummary();
+  });
   function buildAskPrompt() {
     const lines: string[] = [];
     const proj = current();
@@ -447,7 +453,10 @@ export function properties(
       );
     }
     const summary = canvasBridge?.getSelectedSummary();
-    if (summary && (summary.boards.length > 0 || summary.annotations.length > 0)) {
+    if (
+      summary &&
+      (summary.boards.length > 0 || summary.annotations.length > 0)
+    ) {
       lines.push("Элементы / аннотации на холсте:");
       for (const b of summary.boards) {
         lines.push(`- [artboard ${b.id}] ${b.name ?? b.id} (${b.w}×${b.h})`);
@@ -456,7 +465,9 @@ export function properties(
         if (a.kind === "text")
           lines.push(`- [text] "${(a.text ?? "").trim()}" @ (${a.x}, ${a.y})`);
         else if (a.kind === "frame" || a.kind === "section")
-          lines.push(`- [${a.kind}] "${a.label ?? a.kind}" (${a.w}×${a.h} @ ${a.x}, ${a.y})`);
+          lines.push(
+            `- [${a.kind}] "${a.label ?? a.kind}" (${a.w}×${a.h} @ ${a.x}, ${a.y})`,
+          );
         else if (isSegmentObject(a))
           lines.push(`- [${a.kind}] (${a.x1}, ${a.y1}) -> (${a.x2}, ${a.y2})`);
         else lines.push(`- [${a.kind}] (${a.w}×${a.h} @ ${a.x}, ${a.y})`);
@@ -464,14 +475,34 @@ export function properties(
     }
     return lines.join("\n");
   }
+  let sharing: Promise<void> | undefined;
+  function shareCurrent() {
+    const job = (sharing ?? Promise.resolve())
+      .catch(() => {})
+      .then(saveSelection);
+    sharing = job;
+    return job;
+  }
+  async function saveSelection() {
+    const selected = pick;
+    const summary = canvasBridge?.getSelectedSummary();
+    const selection = selected ?? {
+      boardIds: summary?.boards.map((b) => b.id) ?? [],
+      annotationIds: summary?.annotations.map((a) => a.id) ?? [],
+    };
+    await flushLayout();
+    if (selected !== pick)
+      throw Error("Выделение изменилось. Повторите отправку.");
+    await call("canvas_set_selection", { selection });
+  }
   get("ask").onclick = () => {
-    if (pick && !share.hidden && !askComposer.hidden) {
-      share.click();
+    if (!askComposer.hidden) {
+      askComposer.hidden = true;
       return;
     }
-    if (pick && !share.hidden) {
+    if (!pick || !share.hidden) {
       guard(async () => {
-        await call("canvas_set_selection", { selection: pick });
+        await shareCurrent();
         message("Выбор сохранён · опишите правку или продолжайте в чате Codex");
       });
     }
@@ -484,18 +515,28 @@ export function properties(
   get("ask-close").onclick = () => {
     askComposer.hidden = true;
   };
+  const copyFallback = get<HTMLTextAreaElement>("ask-fallback");
+  function manualCopy(text: string) {
+    copyFallback.hidden = false;
+    copyFallback.value = text;
+    copyFallback.focus();
+    copyFallback.select();
+    message("Нажмите Ctrl+C и вставьте текст в чат Codex");
+  }
+  if (!appClient?.getHostCapabilities()?.message)
+    get("ask-submit").textContent = "Подготовить для чата";
   get("ask-copy").onclick = async () => {
     const promptText = buildAskPrompt();
     try {
       await navigator.clipboard.writeText(promptText);
       message("Промпт скопирован в буфер обмена");
     } catch {
-      message(promptText);
+      manualCopy(promptText);
     }
   };
   get("ask-submit").onclick = () =>
     guard(async () => {
-      if (pick) await call("canvas_set_selection", { selection: pick });
+      await shareCurrent();
       const promptText = buildAskPrompt();
       if (appClient?.getHostCapabilities()?.updateModelContext) {
         await appClient
@@ -520,7 +561,8 @@ export function properties(
         await navigator.clipboard.writeText(promptText);
         message("Выбор сохранён для Codex · промпт скопирован в буфер обмена");
       } catch {
-        message("Выбор сохранён · напишите команду в чате Codex");
+        manualCopy(promptText);
+        return;
       }
       askComposer.hidden = true;
     });
@@ -534,7 +576,10 @@ export function properties(
       return;
     }
     if (code === "Delete" || code === "Backspace") {
-      canvasBridge?.deleteSelected();
+      if (!pick && !history) {
+        canvasBridge?.deleteSelected();
+        if (!askComposer.hidden) renderAskSummary();
+      }
       return;
     }
     if (code === "KeyC") {
@@ -559,6 +604,17 @@ export function properties(
     if (name) choose(name);
   }
   window.addEventListener("keydown", (e) => {
+    if (
+      !e.repeat &&
+      !e.altKey &&
+      (e.ctrlKey || e.metaKey) &&
+      ["KeyZ", "KeyY"].includes(e.code) &&
+      !(e.target as Element).closest("input,textarea,select,[contenteditable]")
+    ) {
+      e.preventDefault();
+      restore(e.code === "KeyY" || e.shiftKey);
+      return;
+    }
     if (e.repeat || e.altKey || e.ctrlKey || e.metaKey || e.shiftKey) return;
     if (
       e.code === "Escape" ||
@@ -578,8 +634,10 @@ export function properties(
     const t = e.target as Element;
     const item = t.closest<HTMLElement>(".board");
     if (
-      t.closest("nav, #shapes-menu, #ask-composer, .co-inline-editor, .co-item, .co-pill, .co-handle") ||
-      (tool !== "arrow" && tool !== "mode") ||
+      t.closest(
+        "nav, #shapes-menu, #ask-composer, .co-inline-editor, .handle",
+      ) ||
+      tool !== "arrow" ||
       e.button !== 0 ||
       get("stage").classList.contains("space")
     )
@@ -589,6 +647,43 @@ export function properties(
       open(true);
     } else if (!panel.hidden) open(false);
   });
+  function restore(forward: boolean, explicit?: string) {
+    guard(async () => {
+      await transaction(async (p) => {
+        const from = forward ? redo : undo,
+          to = forward ? undo : redo;
+        const key = explicit ?? from.at(-1);
+        if (!key)
+          throw Error(
+            forward ? "Нет действий для повтора" : "Нет действий для отмены",
+          );
+        let back: Step;
+        if (typeof key === "string") {
+          back = (
+            await call("canvas_restore", {
+              snapshotId: key,
+              expectedRevision: p.revision,
+            })
+          ).undo;
+        } else {
+          back = p.layout;
+          await call("canvas_set_layout", {
+            layout: { ...key, camera: p.layout.camera },
+            expectedRevision: p.revision,
+          });
+        }
+        if (explicit !== undefined) {
+          remember(back);
+        } else {
+          from.pop();
+          to.push(back);
+        }
+      });
+      if (history) showHistory();
+      else open(false);
+      message("Версия восстановлена");
+    });
+  }
   function showHistory() {
     history = true;
     panel.hidden = false;
@@ -599,26 +694,8 @@ export function properties(
     note(
       "Последние 20 снимков хранятся локально. Отмена восстанавливает исходники и расположение. Сохраните внешние правки перед откатом.",
     );
-    function restore(from: string[], to: string[], key?: string) {
-      if (!key) return;
-      guard(async () => {
-        let back = "";
-        await transaction(async (p) => {
-          back = (
-            await call("canvas_restore", {
-              snapshotId: key,
-              expectedRevision: p.revision,
-            })
-          ).undo;
-        });
-        if (from.at(-1) === key) from.pop();
-        to.push(back);
-        showHistory();
-        message("Версия восстановлена");
-      });
-    }
-    const prev = button("↶ Отмена", () => restore(undo, redo, undo.at(-1))),
-      next = button("↷ Повтор", () => restore(redo, undo, redo.at(-1)));
+    const prev = button("↶ Отмена", () => restore(false)),
+      next = button("↷ Повтор", () => restore(true));
     prev.disabled = !undo.length;
     next.disabled = !redo.length;
     row(prev, next);
@@ -634,10 +711,17 @@ export function properties(
         }),
       ),
     );
-    row(input("snap", "Идентификатор снимка", undo.at(-1) ?? "", "text"));
+    row(
+      input(
+        "snap",
+        "Идентификатор снимка",
+        undo.filter((v): v is string => typeof v === "string").at(-1) ?? "",
+        "text",
+      ),
+    );
     row(
       button("Восстановить по ID", () =>
-        restore(undo, redo, get<HTMLInputElement>("prop-snap").value),
+        restore(false, get<HTMLInputElement>("prop-snap").value.trim()),
       ),
     );
     heading("Экспорт");
@@ -659,6 +743,13 @@ export function properties(
   get("history").onclick = showHistory;
   window.addEventListener("message", (e) => {
     if (e.origin !== "null" || !current()) return;
+    if (
+      typeof e.data?.kind === "string" &&
+      e.data.kind.startsWith("middle-pan-") &&
+      e.data.kind !== "middle-pan-end" &&
+      (!Number.isFinite(e.data.screenX) || !Number.isFinite(e.data.screenY))
+    )
+      return;
     if (e.data?.kind === "middle-pan-start") {
       for (const [frame, nonce] of frames)
         if (frame.contentWindow === e.source && e.data.nonce === nonce) {
@@ -707,7 +798,7 @@ export function properties(
           frame.contentWindow === e.source &&
           e.data.nonce === nonce &&
           typeof e.data.code === "string" &&
-          /^(Escape|Delete|Backspace|Key[VHTFPROLAGSC])$/.test(e.data.code)
+          /^(Escape|Key[VHTFPROLAGS])$/.test(e.data.code)
         )
           shortcut(e.data.code);
       return;
@@ -760,6 +851,7 @@ export function properties(
       )
         return;
       for (const other of frames.keys()) if (frame !== other) ready(other);
+      canvasBridge?.clearSelection();
       panel.hidden = false;
       settings(false);
       inspect.setAttribute("aria-pressed", "true");
@@ -1077,5 +1169,10 @@ export function properties(
       del,
     );
   }
-  return { ready, sync };
+  function externalChange() {
+    undo = [];
+    redo = [];
+    if (history) showHistory();
+  }
+  return { ready, sync, choose, remember, externalChange };
 }

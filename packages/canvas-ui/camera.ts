@@ -31,15 +31,20 @@ type ShapeKind = "rect" | "circle" | "line" | "arrow" | "grid" | "section";
 export function createCanvas(
   mount: (id: string, title: string) => HTMLElement,
   save: (layout: Layout) => void,
+  returnToSelect: () => void,
   probeBoard: (boardId: string, x: number, y: number) => void,
 ) {
   const get = <T extends HTMLElement = HTMLElement>(id: string) =>
     document.getElementById(id) as T;
   const stage = get("stage"),
     world = get("world");
-  const objectsSvg = get<SVGSVGElement & HTMLElement>("objects-svg") as unknown as SVGSVGElement;
+  const objectsSvg = get<SVGSVGElement & HTMLElement>(
+    "objects-svg",
+  ) as unknown as SVGSVGElement;
   const objectsHtml = get("objects-html");
-  const guidesSvg = get<SVGSVGElement & HTMLElement>("guides-svg") as unknown as SVGSVGElement;
+  const guidesSvg = get<SVGSVGElement & HTMLElement>(
+    "guides-svg",
+  ) as unknown as SVGSVGElement;
   const guidesHtml = get("guides-html");
   const shield = get("stage-shield");
 
@@ -63,8 +68,21 @@ export function createCanvas(
   let seq = 1;
 
   type DragState =
-    | { kind: "pan"; pointer: number; x: number; y: number; view: typeof view; changed?: boolean }
-    | { kind: "marquee"; pointer: number; start: Point; cur: Point; changed?: boolean }
+    | {
+        kind: "pan";
+        pointer: number;
+        x: number;
+        y: number;
+        view: typeof view;
+        changed?: boolean;
+      }
+    | {
+        kind: "marquee";
+        pointer: number;
+        start: Point;
+        cur: Point;
+        changed?: boolean;
+      }
     | {
         kind: "move";
         pointer: number;
@@ -163,7 +181,9 @@ export function createCanvas(
             stroke: "#68b7ff",
             "stroke-width": 2,
             "data-obj-id": obj.id,
-            style: allowHit ? "pointer-events:all;cursor:move" : "pointer-events:none",
+            style: allowHit
+              ? "pointer-events:all;cursor:move"
+              : "pointer-events:none",
           }),
         );
       } else if (obj.kind === "circle") {
@@ -177,7 +197,9 @@ export function createCanvas(
             stroke: "#34d399",
             "stroke-width": 2,
             "data-obj-id": obj.id,
-            style: allowHit ? "pointer-events:all;cursor:move" : "pointer-events:none",
+            style: allowHit
+              ? "pointer-events:all;cursor:move"
+              : "pointer-events:none",
           }),
         );
       } else if (obj.kind === "line" || obj.kind === "arrow") {
@@ -203,7 +225,9 @@ export function createCanvas(
             "stroke-width": 16,
             "stroke-linecap": "round",
             "data-obj-id": obj.id,
-            style: allowHit ? "pointer-events:stroke;cursor:move" : "pointer-events:none",
+            style: allowHit
+              ? "pointer-events:stroke;cursor:move"
+              : "pointer-events:none",
           }),
         );
       } else if (obj.kind === "grid") {
@@ -218,7 +242,9 @@ export function createCanvas(
             stroke: "#94a3b8",
             "stroke-width": 1.6,
             "data-obj-id": obj.id,
-            style: allowHit ? "pointer-events:all;cursor:move" : "pointer-events:none",
+            style: allowHit
+              ? "pointer-events:all;cursor:move"
+              : "pointer-events:none",
           }),
         );
         for (let c = 1; c < 3; c++) {
@@ -258,7 +284,9 @@ export function createCanvas(
             width: Math.max(1, obj.w),
             height: Math.max(1, obj.h),
             rx: isSection ? 10 : 6,
-            fill: isSection ? "rgba(168, 85, 247, 0.08)" : "rgba(104, 183, 255, 0.06)",
+            fill: isSection
+              ? "rgba(168, 85, 247, 0.08)"
+              : "rgba(104, 183, 255, 0.06)",
             stroke: isSection ? "#c084fc" : "#68b7ff",
             "stroke-width": 1.6,
             ...(isSection ? { "stroke-dasharray": "6 4" } : {}),
@@ -276,7 +304,9 @@ export function createCanvas(
             stroke: "transparent",
             "stroke-width": 14,
             "data-obj-id": obj.id,
-            style: allowHit ? "pointer-events:stroke;cursor:move" : "pointer-events:none",
+            style: allowHit
+              ? "pointer-events:stroke;cursor:move"
+              : "pointer-events:none",
           }),
         );
         const pill = document.createElement("div");
@@ -548,7 +578,7 @@ export function createCanvas(
       label.textContent = name + " · " + b.w + " × " + b.h;
       label.style.transform = "scale(" + Math.min(1 / zoom, b.w / 150) + ")";
       const handle = node.querySelector<HTMLElement>(".handle")!;
-      handle.hidden = !edit;
+      handle.hidden = tool !== "arrow" || !selectedBoards.has(b.id);
       handle.style.transform = "scale(" + 1 / zoom + ")";
     }
     renderAnnotations();
@@ -614,12 +644,13 @@ export function createCanvas(
     }
   }
 
-  function openInlineEditor(obj: BoxAnnotation) {
+  function openInlineEditor(obj: BoxAnnotation, fresh = false) {
     closeInlineEditor(true);
     const ta = document.createElement("textarea");
     ta.className = "co-inline-editor";
     const isLabel = obj.kind === "frame" || obj.kind === "section";
     ta.value = isLabel ? (obj.label ?? "") : (obj.text ?? "");
+    ta.maxLength = isLabel ? 120 : 4000;
     ta.style.left = obj.x + "px";
     ta.style.top = (isLabel ? obj.y - 28 : obj.y) + "px";
     ta.style.width = Math.max(140, isLabel ? 180 : obj.w) + "px";
@@ -650,7 +681,18 @@ export function createCanvas(
 
     ta.addEventListener("keydown", (e) => {
       e.stopPropagation();
-      if (e.key === "Escape" || (e.key === "Enter" && !e.shiftKey)) {
+      if (e.key === "Escape") {
+        e.preventDefault();
+        inlineEditor = null;
+        ta.remove();
+        if (fresh) {
+          annotations = annotations.filter((a) => a.id !== obj.id);
+          selectedObjects.delete(obj.id);
+        }
+        paint();
+        return;
+      }
+      if (e.key === "Enter" && !e.shiftKey) {
         e.preventDefault();
         commit();
       }
@@ -683,7 +725,8 @@ export function createCanvas(
   stage.addEventListener(
     "wheel",
     (e) => {
-      if ((e.target as Element).closest("nav, #shapes-menu, #ask-composer")) return;
+      if ((e.target as Element).closest("nav, #shapes-menu, #ask-composer"))
+        return;
       e.preventDefault();
       const rect = stage.getBoundingClientRect();
       zoom(
@@ -837,6 +880,14 @@ export function createCanvas(
       }
     }
 
+    if (
+      (tool === "text" || tool === "mode" || activeShapeKind()) &&
+      annotations.length >= 200
+    ) {
+      get("status").textContent = "На холсте уже 200 объектов";
+      returnToSelect();
+      return;
+    }
     // Text creation tool (T)
     if (tool === "text") {
       e.preventDefault();
@@ -853,8 +904,8 @@ export function createCanvas(
       selectedBoards.clear();
       selectedObjects.clear();
       selectedObjects.add(created.id);
-      setTool("arrow");
-      openInlineEditor(created);
+      returnToSelect();
+      openInlineEditor(created, true);
       return;
     }
 
@@ -878,7 +929,9 @@ export function createCanvas(
 
     // Select (V / arrow) or Play
     if (tool === "arrow") {
-      const hitAttr = target.closest("[data-obj-id]")?.getAttribute("data-obj-id");
+      const hitAttr = target
+        .closest("[data-obj-id]")
+        ?.getAttribute("data-obj-id");
       const hitObj =
         (hitAttr ? annotations.find((a) => a.id === hitAttr) : null) ??
         hitTestObjects(annotations, wp.x, wp.y, view.zoom);
@@ -1040,7 +1093,8 @@ export function createCanvas(
         }
       }
       annotations = annotations.map((obj) => {
-        const snap = drag?.kind === "move" ? drag.objSnapshots.get(obj.id) : undefined;
+        const snap =
+          drag?.kind === "move" ? drag.objSnapshots.get(obj.id) : undefined;
         return snap ? moveObject(snap, dx, dy) : obj;
       });
       paint();
@@ -1186,12 +1240,7 @@ export function createCanvas(
         shouldPersist = true;
       }
       if (shouldPersist) persist();
-      if (finished.mode !== "frame") {
-        // Keep shape creation clean by returning to Select (or calling back via paint)
-        paint();
-      } else {
-        paint();
-      }
+      returnToSelect();
       return;
     }
 
@@ -1224,6 +1273,10 @@ export function createCanvas(
     load(layout: Layout) {
       boards = structuredClone(layout.boards);
       annotations = structuredClone(layout.annotations ?? []);
+      for (const id of selectedObjects)
+        if (!annotations.some((a) => a.id === id)) selectedObjects.delete(id);
+      for (const id of selectedBoards)
+        if (!boards.some((b) => b.id === id)) selectedBoards.delete(id);
       for (const [id, node] of elements)
         if (!boards.some((b) => b.id === id)) {
           node.remove();
@@ -1243,7 +1296,7 @@ export function createCanvas(
       paint();
       persist();
     },
-    busy: () => !!drag || !!middlePan,
+    busy: () => !!drag || !!middlePan || !!inlineEditor,
     onProbeResult(probe: IframeProbe) {
       if (tool !== "mode" || !frameCursor) return;
       latestProbe = probe;
@@ -1298,7 +1351,7 @@ export function createCanvas(
       const selectedAnns = annotations.filter((a) => selectedObjects.has(a.id));
       const boardsSel = boards.filter((b) => selectedBoards.has(b.id));
       return {
-        annotations: selectedAnns.length > 0 ? selectedAnns : annotations,
+        annotations: selectedAnns,
         boards: boardsSel,
       };
     },

@@ -9,7 +9,13 @@ import {
 } from "node:fs/promises";
 import { randomUUID } from "node:crypto";
 import { isAbsolute, join } from "node:path";
-import { identifier, initial, project, type Project } from "../contracts";
+import {
+  MAX_PROJECT_BYTES,
+  identifier,
+  initial,
+  project,
+  type Project,
+} from "../contracts";
 
 const absent = (error: unknown) =>
   (error as NodeJS.ErrnoException).code === "ENOENT";
@@ -47,7 +53,7 @@ export class Store {
       (!info.isFile() ||
         info.isSymbolicLink() ||
         info.nlink !== 1 ||
-        info.size > 32768 ||
+        info.size > MAX_PROJECT_BYTES ||
         (await realpath(path)) !== path)
     )
       throw Error("INVALID_PROJECT");
@@ -89,7 +95,10 @@ export class Store {
       if (data.revision !== expected)
         throw Error("CONFLICT: revision " + data.revision);
       const next = project.parse({ ...data, ...patch, revision: expected + 1 });
-      await writeFile(tmp, JSON.stringify(next, null, 2) + "\n", {
+      const serialized = JSON.stringify(next, null, 2) + "\n";
+      if (Buffer.byteLength(serialized) > MAX_PROJECT_BYTES)
+        throw Error("PROJECT_TOO_LARGE: 4 MiB");
+      await writeFile(tmp, serialized, {
         flag: "wx",
       });
       await beforeCommit?.(data);

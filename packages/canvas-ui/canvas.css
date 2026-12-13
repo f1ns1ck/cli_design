@@ -296,7 +296,8 @@ iframe {
   max-height: 90px;
   overflow: auto;
 }
-#ask-note {
+#ask-composer{max-height:calc(100% - 68px);overflow:auto}
+#ask-note,#ask-fallback {
   width: calc(100% - 24px);
   margin: 8px 12px;
   min-height: 62px;

@@ -1,5 +1,5 @@
 import type { AddressInfo } from "node:net";
-import { uri } from "../packages/contracts";
+import { MAX_PROJECT_BYTES, uri } from "../packages/contracts";
 import { createServer } from "node:http";
 import { randomBytes } from "node:crypto";
 import { readFile } from "node:fs/promises";
@@ -11,7 +11,7 @@ async function main() {
   const dist = __dirname;
   const host = await readFile(resolve(dist, "host.js"), "utf8");
 
-  const client = new Client({ name: "canvas-local", version: "0.3.1" });
+  const client = new Client({ name: "canvas-local", version: "0.3.5" });
   await client.connect(
     new StdioClientTransport({
       command: process.execPath,
@@ -27,7 +27,7 @@ async function main() {
   const { contents } = await client.readResource({ uri });
   const page = `<!doctype html><meta charset="utf-8"><title>AI Design Canvas</title>
 <style>body{margin:0}iframe{display:block;width:100%;height:100dvh;border:0}</style>
-<iframe sandbox="allow-scripts allow-same-origin" title="AI Design Canvas"></iframe>
+<iframe sandbox="allow-scripts" title="AI Design Canvas"></iframe>
 <script>/*bootstrap*/${host.replaceAll(/<\/script/gi, "<\\/script")}</script>`;
   let origin: string;
   const server = createServer(async (req, res) => {
@@ -68,10 +68,16 @@ async function main() {
       return reject();
     try {
       let body = "";
+      let bytes = 0;
       req.setEncoding("utf8");
       for await (const chunk of req) {
+        bytes += Buffer.byteLength(chunk);
+        if (bytes > MAX_PROJECT_BYTES + 65536) {
+          res.writeHead(413);
+          res.end();
+          return;
+        }
         body += chunk;
-        if (body.length > 200000) return reject();
       }
       const call = JSON.parse(body);
       if (

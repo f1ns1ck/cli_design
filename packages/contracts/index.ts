@@ -1,5 +1,7 @@
 import { z } from "zod";
 
+// Shared by storage and the loopback transport. Measured as UTF-8 bytes.
+export const MAX_PROJECT_BYTES = 4 * 1024 * 1024;
 export const uri = "ui://design-canvas/app.html";
 export const brief = z.strictObject({
   prompt: z.string().trim().min(1).max(180),

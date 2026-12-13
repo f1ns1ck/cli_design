@@ -153,6 +153,60 @@ it("creates separate projects and adds, resizes and detaches responsive frames w
     true,
   );
 });
+it("shares only explicit IDs and rejects stale or unknown objects", async () => {
+  const data = (await call("canvas_ping")).structuredContent!;
+  const projectId = "nexus";
+  const annotation = {
+    id: "note",
+    kind: "text",
+    x: 1,
+    y: 2,
+    w: 120,
+    h: 40,
+    text: "я".repeat(3500),
+  };
+  const layout = {
+    ...initial.layout,
+    annotations: Array.from({ length: 6 }, (_, i) => ({
+      ...annotation,
+      id: "note" + i,
+    })),
+  };
+  const revision = Number((data as typeof initial).revision);
+  expect(
+    (await call("canvas_set_layout", { layout, expectedRevision: revision }))
+      .isError,
+  ).not.toBe(true);
+  await client.close();
+  client = await connect();
+  expect((await call("canvas_ping")).structuredContent).toMatchObject({
+    layout,
+  });
+  const selection = { boardIds: [], annotationIds: ["note3"] };
+  expect(
+    (await call("canvas_set_selection", { projectId, selection })).isError,
+  ).not.toBe(true);
+  expect((await call("canvas_get_selection")).structuredContent).toMatchObject({
+    selection: null,
+    canvas: selection,
+    stale: false,
+  });
+  expect(
+    (
+      await call("canvas_set_selection", {
+        selection: { ...selection, annotationIds: ["missing"] },
+      })
+    ).isError,
+  ).toBe(true);
+  await call("canvas_set_layout", {
+    layout: initial.layout,
+    expectedRevision: revision + 1,
+  });
+  expect((await call("canvas_get_selection")).structuredContent).toMatchObject({
+    selection: null,
+    stale: true,
+  });
+});
 it("rejects junction at the project boundary", async () => {
   const path = join(root, ".design-canvas");
   await rename(path, path + "-old");
