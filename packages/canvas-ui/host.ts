@@ -22,7 +22,7 @@ async function main() {
   const html = await request("/ui", {});
   const bridge = new AppBridge(
     null,
-    { name: "Codex Browser", version: "0.3.5" },
+    { name: "Codex Browser", version: "0.3.6" },
     { serverTools: {} },
   );
   bridge.oncalltool = async ({ name, arguments: args }) => {

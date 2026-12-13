@@ -194,11 +194,13 @@
     </div>
     <aside id="panel" hidden>
       <div class="pt">
-        <b>Свойства</b
-        ><button id="close" aria-label="Закрыть свойства">×</button>
+        <div id="tabs"><button id="properties" aria-pressed="true">Properties</button><button id="code">Code</button><button id="tweaks">Tweaks</button></div>
+        <button id="close" aria-label="Закрыть свойства">×</button>
       </div>
       <div class="scroll">
         <select id="boards" aria-label="Выбрать рамку"></select>
+        <details id="tree" open><summary>Слои · Shift для группы</summary><div id="layers"></div></details>
+        <pre id="source" hidden></pre><div id="presets" hidden></div>
         <div id="fields"></div>
       </div>
       <div id="actions">

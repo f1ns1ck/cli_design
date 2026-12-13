@@ -70,6 +70,68 @@ try {
     const hover = home.locator('[data-highlight="hover"]');
     await hover.waitFor();
     await page.screenshot({ path: "docs/hover.png" });
+    {
+      const beforeGroup = await readFile(file, "utf8");
+      await home.locator("h1").click({ position: { x: 40, y: 20 } });
+      await field("prop-text").waitFor();
+      await click("code");
+      assert.match(await field("source").innerText(), /Home\.tsx:\d+\s+<h1/);
+      const paragraph = ui.locator('#layers [data-tag="p"]').first();
+      await paragraph.click({ modifiers: ["Shift"] });
+      await ui.getByText(/Общие стили/).waitFor();
+      await home.locator('[data-highlight="group"]').waitFor();
+      await paragraph.click({ modifiers: ["Shift"] });
+      await field("prop-text").waitFor();
+      await home.locator("p").click({ modifiers: ["Shift"] });
+      await ui.getByText(/Общие стили/).waitFor();
+      await click("tweaks");
+      await ui.locator('#presets button[title="Текст #50cda1"]').click();
+      const green = async (loc) =>
+        loc.evaluate(
+          (el) => getComputedStyle(el).color === "rgb(80, 205, 161)",
+        );
+      await page.screenshot({ path: "docs/p36.png" });
+      for (const tag of ["h1", "p"]) assert.ok(await green(home.locator(tag)));
+      await click("share");
+      await ui.getByText("Группа сохранена для Codex").waitFor();
+      const shared = (await tool("canvas_get_selection")).structuredContent;
+      assert.equal(shared.elements.length, 2);
+      const shot = await tool("canvas_get_screenshot", {
+        artboardId: "home-mobile",
+      });
+      const png = Buffer.from(
+        shot.content.find((i) => i.type === "image").data,
+        "base64",
+      );
+      assert.deepEqual(
+        [png.readUInt32BE(16), png.readUInt32BE(20)],
+        [390, 844],
+      );
+      const crop = await tool("canvas_get_screenshot", {
+        artboardId: "home",
+        key: shared.elements[0].key,
+        previewRevision: shared.elements[0].previewRevision,
+      });
+      assert.ok(crop.content.some((i) => i.type === "image"));
+      const invalid = await tool("canvas_edit_elements", {
+        expectedRevision: shared.revision,
+        elements: [shared.elements[0], shared.elements[0]],
+        style: { opacity: 0.6 },
+      });
+      assert.ok(invalid.isError);
+      assert.equal(await readFile(file, "utf8"), beforeGroup);
+      await click("apply");
+      await field("prop-w").waitFor();
+      assert.equal((await readFile(file, "utf8")).match(/#50cda1/g)?.length, 2);
+      assert.ok((await tool("canvas_get_selection")).structuredContent.stale);
+      await page.keyboard.press("Control+z");
+      await ui.getByText("Версия восстановлена").waitFor();
+      assert.equal(await readFile(file, "utf8"), beforeGroup);
+      await field("panel").waitFor({ state: "hidden" });
+      console.log(
+        "PASS layers / Code / Shift / Tweaks / group MCP / PNG / stale / undo",
+      );
+    }
     await home.locator("h1").click({ position: { x: 40, y: 20 } });
     await field("prop-text").waitFor();
     await home.locator("p").hover();

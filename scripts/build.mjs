@@ -8,6 +8,7 @@ await writeFile(
   out + "/workspace.json",
   JSON.stringify({
     root: realpathSync("."),
+    playwright: realpathSync("node_modules/playwright-core/index.js"),
     compiler: realpathSync("node_modules/esbuild/lib/main.js"),
   }),
 );
@@ -25,6 +26,7 @@ const browser = async (entry) =>
     })
   ).outputFiles[0].text.replaceAll(/<\/script/gi, "<\\/script");
 const runtime = await browser("packages/preview-runtime/react.ts");
+await writeFile(out + "/runtime.js", runtime);
 const app = (await browser("packages/canvas-ui/app.ts")).replace(
   '"__CANVAS_RUNTIME__"',
   () => JSON.stringify(runtime),

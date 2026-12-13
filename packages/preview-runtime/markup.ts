@@ -7,7 +7,7 @@ export const digest = (v: string) =>
 const px = z.number().min(0).max(5000);
 const offset = z.number().min(-5000).max(5000);
 const color = z.string().regex(/^#[0-9a-fA-F]{6}$/);
-const styles = z
+export const styles = z
   .strictObject({
     fontSize: px,
     fontFamily: z.enum([
@@ -294,5 +294,12 @@ export function locate(
       code = code.slice(0, e.a) + e.value + code.slice(e.b);
     return code;
   }
-  return { hint, apply };
+  return {
+    hint,
+    apply,
+    snippet: el
+      .getText()
+      .replace(/data:image\/[^"\x27\s]+/g, "…")
+      .slice(0, 12000),
+  };
 }

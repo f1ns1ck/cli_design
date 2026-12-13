@@ -39,11 +39,73 @@ export function install(nonce: string) {
       height: r.height + "px",
     });
   }
+  const extras = new Map<
+    HTMLElement,
+    { mark: HTMLElement; old: string | null }
+  >();
+  const root = document.getElementById("root")!;
+  function matches(key: string) {
+    return [
+      ...root.querySelectorAll<HTMLElement>('[data-canvas-key="' + key + '"]'),
+    ];
+  }
+  let pending = false;
+  function layers() {
+    if (pending) return;
+    pending = true;
+    requestAnimationFrame(() => {
+      pending = false;
+      const list = [],
+        counts = new Map<string, number>(),
+        depths = new Map<Element, number>();
+      for (const node of root.querySelectorAll<HTMLElement>(
+        "[data-canvas-key]",
+      )) {
+        const key = node.dataset.canvasKey!;
+        const instance = counts.get(key) ?? 0;
+        counts.set(key, instance + 1);
+        if (!node.getClientRects().length || node.parentElement?.closest("svg"))
+          continue;
+        const ancestor = node.parentElement?.closest("[data-canvas-key]");
+        const depth = ancestor ? (depths.get(ancestor) ?? -1) + 1 : 0;
+        depths.set(node, depth);
+        list.push({
+          key,
+          instance,
+          depth,
+          tag: node.localName,
+          label: (
+            node.getAttribute("aria-label") ||
+            node.getAttribute("alt") ||
+            node.textContent ||
+            ""
+          )
+            .trim()
+            .slice(0, 60),
+        });
+        if (list.length === 300) break;
+      }
+      parent.postMessage({ kind: "layers", nonce, list }, "*");
+    });
+  }
+  new MutationObserver(layers).observe(root, {
+    subtree: true,
+    childList: true,
+    characterData: true,
+  });
+  layers();
   function highlight(node?: HTMLElement) {
+    for (const [el, { mark }] of extras) paint(mark, el);
     paint(overlay, chosen);
     paint(hover, node === chosen ? undefined : node);
   }
   const reset = () => {
+    for (const [el, { old, mark }] of extras) {
+      mark.remove();
+      if (old === null) el.removeAttribute("style");
+      else el.setAttribute("style", old);
+    }
+    extras.clear();
     if (chosen) {
       if (old === null) chosen.removeAttribute("style");
       else chosen.setAttribute("style", old);
@@ -57,7 +119,7 @@ export function install(nonce: string) {
     chosen = undefined;
     highlight();
   };
-  function pick(target: HTMLElement) {
+  function pick(target: HTMLElement, additive = false, reselect = false) {
     reset();
     chosen = target;
     old = target.getAttribute("style");
@@ -72,6 +134,9 @@ export function install(nonce: string) {
     parent.postMessage(
       {
         kind: "pick",
+        additive,
+        reselect,
+        instance: matches(key!).indexOf(target),
         nonce,
         key,
         styles,
@@ -135,7 +200,16 @@ export function install(nonce: string) {
         return;
       }
       moved = false;
-      if (!enabled || !chosen || e.button !== 0 || target(e) !== chosen) return;
+      if (enabled && e.button === 0) e.preventDefault();
+      if (
+        !enabled ||
+        extras.size ||
+        e.shiftKey ||
+        !chosen ||
+        e.button !== 0 ||
+        target(e) !== chosen
+      )
+        return;
       const [x, y] = getComputedStyle(chosen).translate.split(" ");
       drag = {
         x: e.clientX,
@@ -224,7 +298,8 @@ export function install(nonce: string) {
       e.stopImmediatePropagation();
       if (moved) return;
       const node = target(e);
-      if (node && node !== chosen) pick(node);
+      if (node && (node !== chosen || extras.size || e.shiftKey))
+        pick(node, e.shiftKey);
     },
     true,
   );
@@ -241,7 +316,11 @@ export function install(nonce: string) {
   window.addEventListener("message", (e) => {
     if (e.source !== parent || e.data?.nonce !== nonce) return;
     const m = e.data;
-    if (m.type === "probe" && typeof m.x === "number" && typeof m.y === "number") {
+    if (
+      m.type === "probe" &&
+      typeof m.x === "number" &&
+      typeof m.y === "number"
+    ) {
       const prevOv = overlay.style.display;
       const prevHv = hover.style.display;
       overlay.style.display = "none";
@@ -255,7 +334,12 @@ export function install(nonce: string) {
             kind: "probe-result",
             nonce,
             element: null,
-            spaceRect: { left: 0, top: 0, width: innerWidth, height: innerHeight },
+            spaceRect: {
+              left: 0,
+              top: 0,
+              width: innerWidth,
+              height: innerHeight,
+            },
             guides: [],
           },
           "*",
@@ -285,7 +369,12 @@ export function install(nonce: string) {
       if (kids) {
         for (let i = 0; i < kids.length && i < 64; i++) {
           const ch = kids[i] as HTMLElement;
-          if (!ch || ch === overlay || ch === hover || (ch === hit && container === hit))
+          if (
+            !ch ||
+            ch === overlay ||
+            ch === hover ||
+            (ch === hit && container === hit)
+          )
             continue;
           const sr = ch.getBoundingClientRect();
           if (sr.width < 2 || sr.height < 2) continue;
@@ -342,6 +431,7 @@ export function install(nonce: string) {
     }
     if (m.type === "mode") {
       enabled = !!m.enabled;
+      if (enabled) layers();
       textOnly = !!m.textOnly;
       reset();
       document.documentElement.style.cursor = enabled
@@ -350,7 +440,26 @@ export function install(nonce: string) {
           : "default"
         : "";
     }
+    if (enabled && m.type === "layer-pick") {
+      const el = matches(m.key)[m.instance];
+      if (el) {
+        el.scrollIntoView({ block: "nearest", inline: "nearest" });
+        pick(el, m.additive, m.reselect);
+      }
+    }
+    if (enabled && chosen && m.type === "group") {
+      for (const item of m.items) {
+        const el = matches(item.key)[item.instance];
+        if (!el || el === chosen || extras.has(el)) continue;
+        const mark = overlay.cloneNode(false) as HTMLElement;
+        mark.dataset.highlight = "group";
+        document.body.append(mark);
+        extras.set(el, { mark, old: el.getAttribute("style") });
+      }
+      highlight();
+    }
     if (enabled && chosen && m.type === "preview") {
+      for (const el of extras.keys()) Object.assign(el.style, m.style);
       Object.assign(chosen.style, m.style);
       highlight(chosen);
     }

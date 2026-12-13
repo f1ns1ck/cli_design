@@ -86,6 +86,8 @@ try {
   for (const name of [
     "canvas_get_selection",
     "canvas_edit_element",
+    "canvas_edit_elements",
+    "canvas_get_screenshot",
     "canvas_export",
     "canvas_restore",
     "canvas_snapshot",
@@ -97,6 +99,14 @@ try {
     arguments: { projectId: "nexus" },
   });
   assert.ok("selection" in picked.structuredContent);
+  const shot = await request("mcpServer/tool/call", {
+    ...target,
+    tool: "canvas_get_screenshot",
+    arguments: { projectId: "nexus", artboardId: "home-mobile" },
+  });
+  const image = shot.content.find((i) => i.type === "image");
+  assert.equal(image?.mimeType, "image/png");
+  console.log("MCP PNG", Buffer.from(image.data, "base64").length);
   const uri = tools.canvas_open._meta.ui.resourceUri;
   const resource = await request("mcpServer/resource/read", { ...target, uri });
   assert.equal(resource.contents[0].mimeType, "text/html;profile=mcp-app");

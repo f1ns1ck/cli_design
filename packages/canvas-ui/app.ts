@@ -1,10 +1,11 @@
+import {previewDocument} from "../preview-runtime/document";
 import { createCanvas } from "./camera";
 import type { Layout } from "../contracts";
 import { App } from "@modelcontextprotocol/ext-apps";
 import type { Project } from "../contracts";
 import { fixture } from "../preview-runtime/fixtures";
 
-const app = new App({ name: "AI Design Canvas", version: "0.3.5" });
+const app = new App({ name: "AI Design Canvas", version: "0.3.6" });
 const el = <T extends HTMLElement = HTMLElement>(id: string) =>
   document.getElementById(id) as T;
 const world = el("world"),
@@ -292,7 +293,7 @@ async function render(data: State) {
       "');try{void parent.document}catch{if(typeof process==='undefined'&&typeof require==='undefined')parent.postMessage({kind:'fixture-ready',nonce:'" +
       nonce +
       "'},'*')}";
-    frame.srcdoc = `<!doctype html><html lang="ru"><meta charset="utf-8"><meta http-equiv="Content-Security-Policy" content="default-src 'none'; img-src data:; script-src 'unsafe-inline'; style-src 'unsafe-inline'; connect-src 'none'; form-action 'none'; base-uri 'none'; frame-src 'none'"><style>${css.replace(/<\/style/gi, "<\\/style")}${bg ? "body{background-color:" + bg + "!important}" : ""}</style><body><div id="root"></div><script>${(runtime + ";" + js + ";" + check).replace(/<\/script/gi, "<\\/script")}</script>`;
+    frame.srcdoc=previewDocument(runtime,js,css,bg,check);
   }
   el("isolation").textContent =
     ready.size + " / " + frames.size + " изолировано";

@@ -3,6 +3,7 @@ import { isSegmentObject, type IframeProbe } from "../canvas-core";
 import type { CanvasObject, Layout, Project } from "../contracts";
 type Board = Layout["boards"][number];
 type Picked = {
+  instance: number;
   artboardId: string;
   key: string;
   previewRevision: string;
@@ -161,7 +162,132 @@ export function properties(
     label.append(e);
     return label;
   }
+  type Layer = {
+    key: string;
+    instance: number;
+    depth: number;
+    tag: string;
+    label: string;
+  };
+  const trees = new WeakMap<HTMLIFrameElement, Layer[]>();
+  let group: Picked[] = [];
+  const tree = get("tree"),
+    layers = get("layers"),
+    source = get("source"),
+    presets = get("presets");
+  function tab(name: string) {
+    for (const b of get("tabs").children)
+      b.setAttribute("aria-pressed", String(name === b.id));
+    fields.hidden = name !== "properties";
+    source.hidden = name !== "code";
+    presets.hidden = name !== "tweaks";
+    panel.querySelector(".scroll")!.scrollTop = 0;
+  }
+  for (const name of ["properties", "code", "tweaks"])
+    get(name).onclick = () => tab(name);
+  function showTree() {
+    const frame = [...frames.keys()].find(
+      (f) => f.parentElement?.dataset.id === id,
+    );
+    const list = frame && trees.get(frame);
+    const top = layers.scrollTop;
+    layers.replaceChildren();
+    if (!frame || !list?.length) {
+      layers.textContent = "Нет доступных слоёв";
+      return;
+    }
+    const stack: HTMLElement[] = [layers];
+    list.forEach((item, index) => {
+      const depth = Math.min(stack.length - 1, item.depth);
+      stack.length = depth + 1;
+      const row = make("div"),
+        btn = make("button");
+      row.className = "layer";
+      btn.dataset.tag = item.tag;
+      btn.title = item.label;
+      btn.append(make("span", item.tag), document.createTextNode(item.label));
+      btn.setAttribute(
+        "aria-pressed",
+        String(
+          group.some((p) => p.key === item.key && p.instance === item.instance),
+        ),
+      );
+      btn.onclick = (e) =>
+        post(frame, {
+          type: "layer-pick",
+          key: item.key,
+          instance: item.instance,
+          additive: e.shiftKey,
+        });
+      stack[depth]!.append(row);
+      if ((list[index + 1]?.depth ?? 0) > item.depth) {
+        const branch = make("div"),
+          toggle = button("⌄", () => {
+            branch.hidden = !branch.hidden;
+            toggle.textContent = branch.hidden ? "›" : "⌄";
+          });
+        toggle.setAttribute("aria-label", "Вложенные слои");
+        row.append(toggle);
+        branch.className = "branch";
+        stack[depth]!.append(branch);
+        stack.push(branch);
+      } else btn.style.marginLeft = "17px";
+      row.append(btn);
+    });
+    layers.scrollTop = top;
+    layers
+      .querySelector('[aria-pressed="true"]')
+      ?.scrollIntoView({ block: "nearest" });
+  }
+  function quick() {
+    presets.replaceChildren(
+      make(
+        "p",
+        group.length > 1
+          ? "Для всей группы · " + group.length
+          : "Предпросмотр до применения",
+      ),
+    );
+    for (const [key, title, values] of [
+      [
+        "color",
+        "Текст",
+        ["#ffffff", "#19191c", "#a48aff", "#50cda1", "#ff835f"],
+      ],
+      [
+        "backgroundColor",
+        "Заливка",
+        ["#ffffff", "#19191c", "#a48aff", "#50cda1", "#ff835f"],
+      ],
+      ["fontSize", "Кегль", ["14", "16", "24", "36", "48"]],
+      ["padding", "Отступ", ["0", "8", "16", "24", "32"]],
+      ["borderRadius", "Скругление", ["0", "4", "8", "16", "32"]],
+      ["opacity", "Непрозрачность", ["0.25", "0.5", "0.75", "1"]],
+    ] as const) {
+      const input = get<HTMLInputElement>("prop-" + key);
+      if (!input) continue;
+      const line = make("div");
+      line.className = "pair";
+      for (const value of values) {
+        const b = button(value.startsWith("#") ? "" : value, () => {
+          input.value = value;
+          input.dispatchEvent(new Event("input"));
+          for (const other of line.children)
+            other.setAttribute("aria-pressed", String(other === b));
+        });
+        b.title = title + " " + value;
+        if (value.startsWith("#")) b.style.background = value;
+        line.append(b);
+      }
+      presets.append(make("h4", title), line);
+    }
+  }
   function clear() {
+    group = [];
+    tree.hidden = get("tabs").hidden = history;
+    source.textContent = presets.textContent =
+      "Выберите слой на странице или в дереве.";
+    tab("properties");
     epoch++;
     pick = undefined;
     pickHint = undefined;
@@ -204,6 +330,7 @@ export function properties(
       apply.disabled = true;
       return;
     }
+    showTree();
     base = data.revision;
     apply.disabled = false;
     select.value = id;
@@ -409,6 +536,7 @@ export function properties(
         ? `<${pickHint.tag}> · ${pickHint.path.split("/").pop()}:${pickHint.line}`
         : `элемент (${pick.artboardId})`;
       const txt = pick.visible ? ` «${pick.visible.slice(0, 60)}»` : "";
+      if (group.length > 1) parts.push("Группа из " + group.length + " слоёв");
       parts.push(`• Внутри рамки ${pick.artboardId}: ${loc}${txt}`);
     }
     const summary = canvasBridge?.getSelectedSummary();
@@ -449,6 +577,16 @@ export function properties(
         ? `<${pickHint.tag}> (${pickHint.path}:${pickHint.line})`
         : pick.artboardId;
       lines.push(
+        "Прочитай canvas_get_selection и проверь сохранённый вид через canvas_get_screenshot для " +
+          pick.artboardId +
+          ".",
+      );
+      if (group.length > 1)
+        lines.push(
+          "Общая правка через canvas_edit_elements для " +
+            group.map((p) => p.key).join(", "),
+        );
+      lines.push(
         `Выбранный элемент: ${loc}${pick.visible ? ` "${pick.visible.slice(0, 120)}"` : ""} [key=${pick.key}]`,
       );
     }
@@ -486,10 +624,13 @@ export function properties(
   async function saveSelection() {
     const selected = pick;
     const summary = canvasBridge?.getSelectedSummary();
-    const selection = selected ?? {
-      boardIds: summary?.boards.map((b) => b.id) ?? [],
-      annotationIds: summary?.annotations.map((a) => a.id) ?? [],
-    };
+    const selection =
+      group.length > 1
+        ? { elements: group }
+        : (selected ?? {
+            boardIds: summary?.boards.map((b) => b.id) ?? [],
+            annotationIds: summary?.annotations.map((a) => a.id) ?? [],
+          });
     await flushLayout();
     if (selected !== pick)
       throw Error("Выделение изменилось. Повторите отправку.");
@@ -829,6 +970,35 @@ export function properties(
         }
       return;
     }
+    if (e.data?.kind === "layers") {
+      const list = e.data.list;
+      if (
+        !Array.isArray(list) ||
+        list.length > 300 ||
+        !list.every(
+          (i) =>
+            i &&
+            typeof i.key === "string" &&
+            /^[a-f0-9]{20}$/.test(i.key) &&
+            Number.isInteger(i.instance) &&
+            i.instance >= 0 &&
+            i.instance <= 999 &&
+            Number.isInteger(i.depth) &&
+            i.depth >= 0 &&
+            typeof i.tag === "string" &&
+            i.tag.length <= 64 &&
+            typeof i.label === "string" &&
+            i.label.length <= 60,
+        )
+      )
+        return;
+      for (const [f, nonce] of frames)
+        if (f.contentWindow === e.source && nonce === e.data.nonce) {
+          trees.set(f, list);
+          if (f.parentElement?.dataset.id === id && !panel.hidden) showTree();
+        }
+      return;
+    }
     if (e.data?.kind !== "pick") return;
     for (const [frame, nonce] of frames) {
       if (
@@ -838,7 +1008,33 @@ export function properties(
         !frame.dataset.rev
       )
         continue;
-      const { key, visible, styles, repeat } = e.data;
+      const { key, visible, styles, repeat, instance } = e.data;
+      if (!Number.isInteger(instance) || instance < 0 || instance > 999) return;
+      const prior = e.data.reselect
+        ? group.slice(0, -1)
+        : e.data.additive &&
+            pick?.artboardId === frame.parentElement?.dataset.id &&
+            pick?.previewRevision === frame.dataset.rev
+          ? group
+          : [];
+      const remaining = prior.filter((p) => p.key !== key);
+      if (remaining.length !== prior.length || remaining.length >= 12) {
+        if (!remaining.length) {
+          board();
+          return;
+        }
+        if (remaining.length >= 12) message("До 12 слоёв в группе");
+        group = remaining;
+        pick = remaining.at(-1)!;
+        post(frame, {
+          type: "layer-pick",
+          key: pick.key,
+          instance: pick.instance,
+          additive: false,
+          reselect: true,
+        });
+        return;
+      }
       if (
         typeof key !== "string" ||
         !/^[a-f0-9]{20}$/.test(key) ||
@@ -861,18 +1057,34 @@ export function properties(
       mark();
       const selection = {
         artboardId: id,
+        instance,
         key,
         previewRevision: frame.dataset.rev,
         visible,
       };
       pick = selection;
+      group = [...prior, selection];
+      showTree();
+      if (group.length > 1) post(frame, { type: "group", items: prior });
       const token = epoch;
       apply.disabled = true;
       guard(async () => {
-        const { hint } = await call("canvas_inspect", { selection });
+        const info = await call("canvas_inspect", {
+          selection: group.length > 1 ? { elements: group } : selection,
+        });
         if (token !== epoch) return;
+        const hints = info.hints ?? [info.hint],
+          snippets = info.snippets ?? [info.snippet],
+          hint = hints.at(-1);
+        source.textContent = hints
+          .map(
+            (h: typeof hint, i: number) =>
+              h.path + ":" + h.line + "\n" + snippets[i],
+          )
+          .join("\n\n");
         base = current()!.revision;
         element(frame, selection, hint, styles, repeat);
+        quick();
         pickHint = hint;
         if (!askComposer.hidden) renderAskSummary();
       });
@@ -896,6 +1108,40 @@ export function properties(
       style: Record<string, any> = {};
     apply.disabled = false;
     share.hidden = false;
+    if (group.length > 1) {
+      heading("Общие стили · " + group.length + " слоя");
+      note(
+        "Показаны значения последнего слоя. Меняются только заданные свойства во всех экземплярах.",
+      );
+      row(
+        field("color", "Текст", undefined, "color"),
+        field("backgroundColor", "Фон", undefined, "color"),
+      );
+      row(field("fontSize", "Кегль"), field("padding", "Отступ"));
+      row(
+        field("opacity", "Непрозрачность"),
+        field("borderRadius", "Скругление"),
+      );
+      const elements = group;
+      share.onclick = () =>
+        guard(async () => {
+          await saveSelection();
+          message("Группа сохранена для Codex");
+        });
+      apply.onclick = () =>
+        guard(() =>
+          commit(async (p) => {
+            if (!Object.keys(style).length) throw Error("Задайте общий стиль");
+            const r = await call("canvas_edit_elements", {
+              expectedRevision: p.revision,
+              elements,
+              style,
+            });
+            remember(r.undo);
+          }),
+        );
+      return;
+    }
     heading(
       "<" + tag + "> · " + hint.path.split("/").pop() + " · " + hint.line,
     );

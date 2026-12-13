@@ -1,5 +1,5 @@
 {
-  "name":"ai-design-canvas","version":"0.3.5",
+  "name":"ai-design-canvas","version":"0.3.6",
   "description":"Local multi-artboard design canvas for native Codex chat",
   "mcpServers":"./.mcp.json","skills":"./skills/"
 }

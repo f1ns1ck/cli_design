@@ -11,7 +11,7 @@ async function main() {
   const dist = __dirname;
   const host = await readFile(resolve(dist, "host.js"), "utf8");
 
-  const client = new Client({ name: "canvas-local", version: "0.3.5" });
+  const client = new Client({ name: "canvas-local", version: "0.3.6" });
   await client.connect(
     new StdioClientTransport({
       command: process.execPath,
@@ -91,6 +91,7 @@ async function main() {
           "canvas_get_preview",
           "canvas_inspect",
           "canvas_edit_element",
+          "canvas_edit_elements",
           "canvas_set_selection",
           "canvas_snapshot",
           "canvas_restore",

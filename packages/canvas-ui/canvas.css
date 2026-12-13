@@ -637,3 +637,21 @@ summary span {
     flex-direction: row;
   }
 }
+#panel .pt{gap:2px;padding:7px}
+#tabs{display:flex;gap:2px}
+#tabs button{font-size:12px;padding:0 7px}
+#tabs button[aria-pressed=true]{background:#414145;color:white}
+#tree{padding:10px 0;border-bottom:1px solid var(--line);font-size:12px;color:#b9b9c3}
+#layers{margin-top:7px;max-height:min(22vh,185px);overflow:auto;scrollbar-width:thin}
+.branch{margin-left:10px;border-left:1px solid #ffffff12}
+.layer{display:flex}
+.layer button{background:transparent;border:0;text-align:left;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;font-size:12px;padding:5px 3px}
+.layer button:first-child:not([data-tag]){width:17px}
+.layer button[data-tag]{flex:1}
+.layer button span{color:#a7a7b5;margin-right:8px;font-size:11px}
+.layer button:hover{background:#ffffff0d}
+.layer button[aria-pressed=true]{background:#a48aff26;color:#d9ceff}
+.layer button[aria-pressed=true] span{color:#c3b4ff}
+#source{white-space:pre-wrap;overflow-wrap:anywhere;user-select:text;color:#d9ceff;font:12px/1.6 Consolas,monospace}
+#presets button{height:30px;flex:1;padding:2px;font-size:12px}
+#presets button[aria-pressed=true]{outline:1px solid #cabaff;outline-offset:2px}
