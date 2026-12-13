@@ -1,0 +1,67 @@
+import { it, expect } from "vitest";
+import { change, locate, instrument } from "../packages/preview-runtime/markup";
+import { transformSync } from "esbuild";
+const path = "src/pages/Play.tsx";
+const src =
+  'export default function Page(){return <section><button data-design-id="go" style={{fontSize:14,...theme}} onClick={go}>{on?"Stop":"Start"}</button><h1>Title<br/><em>Intro</em></h1></section>}';
+function pick(code: string, tag: string, visible = "Start") {
+  const key = instrument(path, code).match(
+    new RegExp("<" + tag + ' data-canvas-key="([^"]+)'),
+  )![1];
+  return locate(path, code, key, visible)!;
+}
+it("edits a conditional label, keeps handler and escapes arbitrary text", () => {
+  const code = pick(src, "button").apply(
+    change.parse({ style: { fontSize: 24 }, text: '<b>{x}"' }),
+  );
+  expect(code).toContain("onClick={go}");
+  expect(code).toContain("...theme");
+  expect(code).toContain('?"Stop"');
+  expect(code).not.toContain("fontSize:14");
+  expect(() => transformSync(code, { loader: "tsx" })).not.toThrow();
+});
+it("keeps nested JSX and uses unique ids for duplicated descendants", () => {
+  const code = pick(src, "h1").apply(change.parse({ text: "Welcome" }));
+  expect(code).toContain("<br/><em>Intro</em>");
+  const copy = pick(code, "h1").apply(change.parse({ action: "duplicate" }));
+  expect(instrument(path, copy).match(/<h1 /g)).toHaveLength(2);
+  expect(
+    pick(copy, "h1")
+      .apply(change.parse({ action: "delete" }))
+      .match(/<h1 /g),
+  ).toHaveLength(1);
+});
+it("inserts into a container and refuses structural removal of the root", () => {
+  const section = pick(src, "section");
+  expect(
+    section.apply(change.parse({ action: "insertText", text: "intro" })),
+  ).toContain('{"intro"}');
+  expect(() => section.apply(change.parse({ action: "delete" }))).toThrow();
+});
+it("blocks script, arbitrary CSS, remote and spoofed images", () => {
+  for (const data of [
+    { script: "x" },
+    { style: { backgroundImage: "url(https://example.com)" } },
+    { image: "https://example.com" },
+    { image: "data:image/svg+xml;base64,YQ==" },
+  ])
+    expect(change.safeParse(data).success).toBe(false);
+  expect(() =>
+    pick(src, "section").apply(
+      change.parse({
+        action: "insertPhoto",
+        image: "data:image/png;base64,YQ==",
+      }),
+    ),
+  ).toThrow("INVALID_IMAGE");
+});
+it("keeps explicit keys stable across unrelated source inserts", () => {
+  const original = instrument(path, src).match(
+    /<button data-canvas-key="([^"]+)/,
+  )![1];
+  expect(
+    locate(path, src.replace("<section>", "<section><div/>"), original, "Start")
+      ?.hint.id,
+  ).toBe("go");
+  expect(locate(path, src, "00000000000000000000", "Start")).toBeUndefined();
+});

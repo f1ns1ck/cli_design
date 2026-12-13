@@ -1,0 +1,1 @@
+{"name":"canvas-local","plugins":[{"name":"ai-design-canvas","source":{"source":"local","path":"./plugin"},"policy":{"installation":"AVAILABLE","authentication":"ON_INSTALL"},"category":"Productivity"}]}

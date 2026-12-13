@@ -1,0 +1,52 @@
+import { build } from "esbuild";
+import { mkdir, readFile, writeFile, copyFile } from "node:fs/promises";
+import { realpathSync } from "node:fs";
+
+const out = "plugin/dist";
+await mkdir(out, { recursive: true });
+await writeFile(
+  out + "/workspace.json",
+  JSON.stringify({
+    root: realpathSync("."),
+    compiler: realpathSync("node_modules/esbuild/lib/main.js"),
+  }),
+);
+await copyFile("LICENSE", out + "/LICENSE");
+await copyFile("vendor/open-canvas/LICENSE", out + "/OPEN-CANVAS-LICENSE");
+const browser = async (entry) =>
+  (
+    await build({
+      entryPoints: [entry],
+      platform: "browser",
+      bundle: true,
+      minify: true,
+      write: false,
+      legalComments: "inline",
+    })
+  ).outputFiles[0].text.replaceAll(/<\/script/gi, "<\\/script");
+const runtime = await browser("packages/preview-runtime/react.ts");
+const app = (await browser("packages/canvas-ui/app.ts")).replace(
+  '"__CANVAS_RUNTIME__"',
+  () => JSON.stringify(runtime),
+);
+const skin = await readFile("packages/canvas-ui/canvas.css", "utf8");
+const shell = (await readFile("packages/canvas-ui/index.html", "utf8")).replace(
+  "/*skin*/",
+  () => skin,
+);
+await writeFile(
+  out + "/app.html",
+  shell.replace("/*app*/", () => app),
+);
+await writeFile(out + "/host.js", await browser("packages/canvas-ui/host.ts"));
+await build({
+  entryPoints: ["packages/mcp-server/server.ts", "scripts/preview.ts"],
+  outdir: out,
+  entryNames: "[name]",
+  outExtension: { ".js": ".cjs" },
+  target: "node22",
+  platform: "node",
+  bundle: true,
+  format: "cjs",
+  legalComments: "eof",
+});

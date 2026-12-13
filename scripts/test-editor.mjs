@@ -1,0 +1,214 @@
+import { chromium } from "playwright-core";
+import { mkdtemp, cp, rm, readFile, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join, resolve } from "node:path";
+import { spawn } from "node:child_process";
+import { createInterface } from "node:readline";
+import assert from "node:assert/strict";
+const dir = await mkdtemp(join(tmpdir(), "Canvas P3 "));
+await cp(
+  ".design-canvas/projects/nexus",
+  join(dir, ".design-canvas/projects/nexus"),
+  { recursive: true },
+);
+const child = spawn(
+  process.execPath,
+  [resolve(process.argv[3] || "plugin/dist/preview.cjs"), "--workspace", dir],
+  { windowsHide: true },
+);
+child.stderr.pipe(process.stderr);
+let browser;
+try {
+  const { value: url } = await createInterface({ input: child.stdout })
+    [Symbol.asyncIterator]()
+    .next();
+  browser = await chromium.launch({ executablePath: process.argv[2] });
+  const page = await browser.newPage({
+    viewport: { width: 1080, height: 1130 },
+  });
+  page.setDefaultTimeout(7500);
+  page.on("pageerror", (err) => console.error(err.message.slice(0, 200)));
+  await page.goto(url);
+  const ui = page.frameLocator("iframe");
+  const board = (id) => ui.frameLocator('[data-id="' + id + '"] iframe');
+  try {
+    await ui.getByText("4 / 4 изолировано").waitFor({ state: "attached" });
+  } catch (e) {
+    console.error(await ui.locator("body").innerText());
+    throw e;
+  }
+
+  const field = (id) => ui.locator("#" + id);
+  const click = (id) => field(id).click();
+  const home = board("home");
+  const file = join(dir, ".design-canvas/projects/nexus/src/pages/Home.tsx");
+  const { Client } = await import("@modelcontextprotocol/sdk/client/index.js");
+  const { StdioClientTransport } =
+    await import("@modelcontextprotocol/sdk/client/stdio.js");
+  const client = new Client({ name: "test-editor", version: "1" });
+  await client.connect(
+    new StdioClientTransport({
+      command: process.execPath,
+      args: [
+        resolve(process.argv[3] || "plugin/dist/preview.cjs").replace(
+          "preview.cjs",
+          "server.cjs",
+        ),
+        "--workspace",
+        dir,
+      ],
+    }),
+  );
+  async function tool(name, args = {}) {
+    return client.callTool({ name, arguments: args });
+  }
+  try {
+    await click("fit");
+    await ui.getByText("Холст сохранён", { exact: false }).waitFor();
+    assert.ok(await field("panel").isHidden());
+    await home.locator("h1").hover({ position: { x: 40, y: 20 } });
+    const hover = home.locator('[data-highlight="hover"]');
+    await hover.waitFor();
+    await page.screenshot({ path: "docs/hover.png" });
+    await home.locator("h1").click({ position: { x: 40, y: 20 } });
+    await field("prop-text").waitFor();
+    await home.locator("p").hover();
+    await hover.waitFor();
+    await home.locator('[data-highlight="selection"]').waitFor();
+    await click("close");
+    await home.locator("p").hover();
+    await hover.waitFor();
+    await click("hand");
+    assert.equal(await field("hand").getAttribute("aria-pressed"), "true");
+    assert.equal(await home.locator("body").count(), 1);
+    await hover.waitFor({ state: "hidden" });
+    await click("text");
+    await home.locator("p").click();
+    await field("prop-text").waitFor();
+    assert.ok(
+      await field("prop-text").evaluate((el) => document.activeElement === el),
+    );
+    await page.keyboard.press("Escape");
+    await field("panel").waitFor({ state: "hidden" });
+    await click("menu");
+    await field("prompt").waitFor();
+    await click("menu");
+    await click("inspect");
+    await field("prop-w").fill("980");
+    await click("apply");
+    await ui.getByText("Home · 980 × 701").waitFor();
+    await home.locator("h1").click({ position: { x: 40, y: 20 } });
+    await field("prop-text").waitFor();
+    await page.screenshot({ path: "docs/p3.png" });
+    const box = await home.locator("h1").boundingBox();
+    await page.mouse.move(box.x + 22, box.y + 13);
+    await page.mouse.down();
+    await page.mouse.move(box.x + 38, box.y + 20, { steps: 6 });
+    await page.mouse.up();
+    await field("prop-dx").evaluate((e) => e.blur());
+    assert.ok(Number(await field("prop-dx").inputValue()) > 0);
+    await click("ask");
+    await ui.getByText("Выбор сохранён", { exact: false }).waitFor();
+    const shared = (await tool("canvas_get_selection")).structuredContent;
+    assert.equal(shared.hint.tag, "h1");
+    await field("prop-text").fill("Редактор {React} <тест>");
+    await field("prop-fontSize").fill("56");
+    await click("apply");
+    await board("home-mobile")
+      .getByText("Редактор {React}", { exact: false })
+      .waitFor();
+    assert.equal(
+      await home.locator("h1").evaluate((e) => getComputedStyle(e).fontSize),
+      "56px",
+    );
+    assert.match(await readFile(file, "utf8"), /fontSize:56/);
+    assert.equal(
+      (await tool("canvas_get_selection")).structuredContent.stale,
+      true,
+    );
+    await click("history");
+    await ui.getByText("↶ Отмена").click();
+    await home.getByText("Ваши модели.", { exact: false }).waitFor();
+    await ui.getByText("↷ Повтор").click();
+    await home.getByText("Редактор {React}", { exact: false }).waitFor();
+    await click("inspect");
+    await home.locator("p").click();
+    await ui.getByText("↑ Родитель").click();
+    await field("photo").setInputFiles("docs/p2.png");
+    await ui.getByText("Фото подготовлено", { exact: false }).waitFor();
+    await ui.getByText("+ Фото").click();
+    await home.locator("img").waitFor();
+    assert.ok(await home.locator("img").evaluate((i) => i.naturalWidth > 0));
+    await home.locator("img").click();
+    await field("prop-alt").waitFor();
+    await page.screenshot({ path: "docs/p3-photo.png" });
+    await field("prop-alt").fill("Фотография");
+    await field("prop-objectFit").selectOption("contain");
+    await field("prop-fx").fill("30");
+    await field("photo").setInputFiles("docs/p0.png");
+    await ui.getByText("Фото подготовлено", { exact: false }).waitFor();
+    await click("apply");
+    await home.locator('img[alt="Фотография"]').waitFor();
+    assert.equal(
+      await home.locator("img").evaluate((i) => getComputedStyle(i).objectFit),
+      "contain",
+    );
+    await home.locator('button[data-design-id="home-demo"]').click();
+    await field("prop-text").waitFor();
+    await click("share");
+    await ui.getByText("Выбор сохранён", { exact: false }).waitFor();
+    const { selection, revision } = (await tool("canvas_get_selection"))
+      .structuredContent;
+    const applied = await tool("canvas_edit_element", {
+      selection,
+      expectedRevision: revision,
+      change: { text: "Запустить", style: { padding: 22 } },
+    });
+    assert.ok(!applied.isError, JSON.stringify(applied.content));
+    await home.getByText("Запустить").waitFor();
+    await click("close");
+    await click("play");
+    await home.getByText("Запустить").click();
+    await home.getByText("Закрыть демо").waitFor();
+    await page.reload();
+    await ui.getByText("4 / 4 изолировано").waitFor({ state: "attached" });
+    await home.getByText("Запустить").waitFor();
+    const zip = await tool("canvas_export", {
+      expectedRevision: applied.structuredContent.revision,
+    });
+    const { unzipSync } = await import("fflate");
+    const files = unzipSync(await readFile(zip.structuredContent.path));
+    assert.match(
+      new TextDecoder().decode(files["src/pages/Home.tsx"]),
+      /Запустить/,
+    );
+    await page.setViewportSize({ width: 671, height: 763 });
+    await click("inspect");
+    await home.locator("p").click();
+    await field("prop-text").waitFor();
+    await page.screenshot({ path: "docs/p3-narrow.png" });
+    assert.ok(
+      await field("panel").evaluate((e) => e.scrollWidth <= e.clientWidth),
+    );
+    await ui.getByText("Дублировать").click();
+    await home.locator("p").nth(1).waitFor();
+    await home.locator("p").nth(1).click();
+    await click("remove");
+    await click("remove");
+    await home.locator("p").nth(1).waitFor({ state: "detached" });
+    console.log("PASS drag / narrow panel / duplicate / delete");
+    console.log(
+      "PASS geometry, text, styles, shared selection, stale, undo/redo, photos, agent change, reload, ZIP",
+    );
+  } catch (e) {
+    console.error((await ui.locator("body").innerText()).slice(-900));
+    await page.screenshot({ path: ".test-output/error.png" });
+    throw e;
+  } finally {
+    await client.close();
+  }
+} finally {
+  await browser?.close();
+  child.kill();
+  await rm(dir, { recursive: true, force: true, maxRetries: 3 });
+}
