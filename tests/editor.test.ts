@@ -1,5 +1,10 @@
 import { it, expect } from "vitest";
-import { change, locate, instrument } from "../packages/preview-runtime/markup";
+import {
+  change,
+  locate,
+  instrument,
+  remapLinks,
+} from "../packages/preview-runtime/markup";
 import { transformSync } from "esbuild";
 const path = "src/pages/Play.tsx";
 const src =
@@ -10,6 +15,12 @@ function pick(code: string, tag: string, visible = "Start") {
   )![1];
   return locate(path, code, key, visible)!;
 }
+it("remaps only actual link attributes in a variant", () => {
+  const file = `const sample='data-design-link="home"'; export default ()=> <a data-design-link='home'>Go</a>`;
+  const next = remapLinks(path, file, new Map([["home", "copy"]]));
+  expect(next).toContain(`sample='data-design-link="home"'`);
+  expect(next).toContain('<a data-design-link="copy">');
+});
 it("edits a conditional label, keeps handler and escapes arbitrary text", () => {
   const code = pick(src, "button").apply(
     change.parse({ style: { fontSize: 24 }, text: '<b>{x}"' }),

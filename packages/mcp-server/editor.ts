@@ -30,7 +30,7 @@ const selection = z.strictObject({
 const elements = z.array(selection).min(2).max(12);
 const group = z.strictObject({ elements });
 const canvasIds = z.strictObject({
-  boardIds: z.array(identifier).max(16),
+  boardIds: z.array(identifier).max(40),
   annotationIds: z.array(z.string().min(1).max(64)).max(200),
 });
 function resolveIds(data: Project, ids: z.infer<typeof canvasIds>) {
@@ -58,7 +58,7 @@ const result = (data: Record<string, unknown>) => ({
     { type: "text" as const, text: JSON.stringify(data).slice(0, 2000) },
   ],
 });
-async function folder(root: string) {
+export async function folder(root: string) {
   const path = join(root, ".editor");
   await mkdir(path).catch((e) => {
     if (e.code !== "EEXIST") throw e;
@@ -78,7 +78,7 @@ async function read(path: string, max = 5000000) {
     throw Error("INVALID_FILE");
   return readFile(path, "utf8");
 }
-async function atomic(path: string, text: string) {
+export async function atomic(path: string, text: string) {
   const tmp = path + "." + randomUUID() + ".tmp";
   await writeFile(tmp, text, { flag: "wx" });
   try {
@@ -87,7 +87,7 @@ async function atomic(path: string, text: string) {
     await rm(tmp, { force: true });
   }
 }
-async function save(
+export async function save(
   root: string,
   data: Project,
   files: Record<string, string>,

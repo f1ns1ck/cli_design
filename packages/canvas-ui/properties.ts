@@ -535,6 +535,7 @@ export function properties(
       bg = val("bg");
     };
     note(b.entry ?? "Статическая рамка");
+    row(button("Варианты · Токены · Экспорт", showStudio));
     const save = (action: string) =>
       guard(() =>
         commit(async (p) => {
@@ -653,6 +654,170 @@ export function properties(
     menu.setAttribute("aria-expanded", String(on));
   }
   menu.onclick = () => settings(Boolean(options.hidden));
+  const studio = get<HTMLDialogElement>("studio"),
+    target = get<HTMLSelectElement>("studio-target"),
+    report = get("studio-report"),
+    dir = get<HTMLInputElement>("import-dir"),
+    importBtn = get<HTMLButtonElement>("import-set");
+  let running = false,
+    requestId = 0;
+  async function runStudio(action: () => Promise<void>) {
+    if (running) return;
+    running = true;
+    studio.setAttribute("aria-busy", "true");
+    report.textContent = "Выполняется…";
+    try {
+      await action();
+    } catch (e) {
+      report.textContent = String(e);
+    } finally {
+      running = false;
+      studio.removeAttribute("aria-busy");
+    }
+  }
+  async function loadTokens() {
+    const seq = ++requestId,
+      artboardId = target.value,
+      expectedRevision = current()!.revision;
+    const list = get("token-list"),
+      file = get("token-file");
+    list.replaceChildren();
+    file.textContent = "";
+    for (const k of ["fork", "export-png", "export-pdf"])
+      get<HTMLButtonElement>(k).disabled = !artboardId;
+    if (!artboardId) return;
+    try {
+      const data = await call("canvas_tokens", {
+        artboardId,
+        expectedRevision,
+      });
+      if (seq !== requestId) return;
+      file.textContent = data.path;
+      if (!data.items.length)
+        list.textContent = "Нет простых переменных в :root";
+      for (const { name, value } of data.items) {
+        const line = make("div"),
+          field = make("input"),
+          label = make("label", name);
+        line.className = "token";
+        field.type = value.startsWith("#") ? "color" : "text";
+        field.value = value;
+        field.dataset.token = name;
+        label.append(field);
+        const update = button("Применить", () =>
+          runStudio(async () => {
+            await transaction(async (p) => {
+              if (p.revision !== expectedRevision)
+                throw Error("Страница обновилась. Откройте настройки заново");
+              const r = await call("canvas_tokens", {
+                artboardId,
+                expectedRevision,
+                patch: { name, value: field.value, checksum: data.checksum },
+              });
+              remember(r.undo);
+            });
+            report.textContent = "Сохранено · " + name + " " + field.value;
+            await loadTokens();
+          }),
+        );
+        update.disabled = true;
+        field.oninput = () => (update.disabled = field.value === value);
+        line.append(label, update);
+        list.append(line);
+      }
+    } catch (e) {
+      if (seq === requestId) file.textContent = String(e);
+    }
+  }
+  function showStudio() {
+    settings(false);
+    const boards = current()?.layout.boards.filter((b) => b.entry) ?? [];
+    target.replaceChildren(
+      ...boards.map(
+        (b) =>
+          new Option(b.name ?? b.id[0].toUpperCase() + b.id.slice(1), b.id),
+      ),
+    );
+    if (boards.some((b) => b.id === id)) target.value = id;
+    dir.value = "";
+    importBtn.disabled = true;
+    report.textContent = "";
+    studio.showModal();
+    void loadTokens();
+  }
+  get("studio-open").onclick = showStudio;
+  get("studio-close").onclick = () => studio.close();
+  studio.onkeydown = (e) => e.stopPropagation();
+  target.onchange = () => {
+    report.textContent = "";
+    void loadTokens();
+  };
+  for (const format of ["png", "pdf"])
+    get("export-" + format).onclick = () =>
+      runStudio(async () => {
+        await flushLayout();
+        const result = await call("canvas_export_frame", {
+          artboardId: target.value,
+          expectedRevision: current()!.revision,
+          format,
+        });
+        report.textContent = result.path;
+      });
+  async function addSet(args: Record<string, unknown>) {
+    let added: Board[] = [];
+    await transaction(async (p) => {
+      const result = await call("canvas_add_set", {
+        ...args,
+        expectedRevision: p.revision,
+      });
+      added = result.boards;
+      remember(p.layout);
+    });
+    studio.close();
+    id = added[0].id;
+    open(false);
+    focus(id);
+    message("Добавлено рамок · " + added.length);
+  }
+  get("fork").onclick = () =>
+    runStudio(() => addSet({ artboardId: target.value }));
+  function candidates() {
+    return Array.from(dir.files ?? [])
+      .map((file) => ({
+        file,
+        path: file.webkitRelativePath.split("/").slice(1).join("/"),
+      }))
+      .filter(
+        ({ path }) =>
+          /\.(tsx?|css)$/.test(path) &&
+          !/(^|\/)(node_modules|dist|build|\.[^/]+)\//.test(path) &&
+          !path.endsWith(".d.ts"),
+      );
+  }
+  dir.onchange = () => {
+    const files = candidates();
+    importBtn.disabled =
+      !files.length ||
+      files.length > 48 ||
+      files.some((f) => f.file.size > 440000) ||
+      files.reduce((n, f) => n + f.file.size, 0) > 3000000 ||
+      !files.some(
+        (f) => f.path === "App.tsx" || /^pages\/[\w-]+\.tsx$/.test(f.path),
+      );
+    report.textContent = importBtn.disabled
+      ? "Проверьте объём и структуру папки src"
+      : "Будет скопировано файлов · " + files.length;
+  };
+  importBtn.onclick = () =>
+    runStudio(async () => {
+      const files = await Promise.all(
+        candidates().map(async ({ path, file }) => ({
+          path,
+          text: await file.text(),
+        })),
+      );
+      await addSet({ files });
+    });
   shapeCaret.onclick = (e) => {
     e.stopPropagation();
     setShapesOpen(Boolean(shapesMenu.hidden));
@@ -1045,6 +1210,25 @@ export function properties(
   get("history").onclick = showHistory;
   window.addEventListener("message", (e) => {
     if (e.origin !== "null" || !current()) return;
+    if (e.data?.kind === "navigate" && tool === "play") {
+      for (const [frame, nonce] of frames)
+        if (
+          frame.contentWindow === e.source &&
+          nonce === e.data.nonce &&
+          frame.isConnected
+        ) {
+          const dest = current()!.layout.boards.find((b) => b.id === e.data.to);
+          if (dest) {
+            id = dest.id;
+            focus(id);
+            message(
+              "Переход · " +
+                (dest.name ?? dest.id[0].toUpperCase() + dest.id.slice(1)),
+            );
+          } else message("Связанная рамка отсутствует");
+        }
+      return;
+    }
     if (
       typeof e.data?.kind === "string" &&
       e.data.kind.startsWith("middle-pan-") &&
@@ -1290,6 +1474,7 @@ export function properties(
       line: number;
       text?: string;
       alt?: string;
+      link?: string;
     },
     styles: Record<string, string>,
     repeat: boolean,
@@ -1340,7 +1525,21 @@ export function properties(
       button("↑ Родитель", () => post(frame, { type: "up" })),
       button("К рамке", board),
     );
-    if (!hint.path.startsWith("src/pages/"))
+    const link = make("select"),
+      linkLabel = make("label", "Переход в режиме ▶");
+    link.id = "screen-link";
+    link.append(new Option("Без перехода", ""));
+    for (const b of current()!.layout.boards)
+      link.append(
+        new Option(b.name ?? b.id[0].toUpperCase() + b.id.slice(1), b.id),
+      );
+    link.value = hint.link ?? "";
+    link.onchange = () => {
+      patch.link = link.value;
+    };
+    linkLabel.append(link);
+    row(linkLabel);
+    if (!hint.path.includes("/pages/"))
       note("Общий компонент. Правка затронет страницы с этим компонентом.");
     if (repeat)
       note("Повторяющийся шаблон. Изменения затронут все его экземпляры.");

@@ -7,14 +7,16 @@ export const brief = z.strictObject({
   prompt: z.string().trim().min(1).max(180),
   style: z.enum(["tech", "minimal"]),
   theme: z.enum(["dark", "light"]),
-  variants: z.literal(1),
+  variants: z.int().min(1).max(4),
 });
 export const revision = z.number().int().min(0).safe();
 const coordinate = z.number().min(-100000).max(100000);
 export const identifier = z.string().regex(/^[a-z][a-z0-9-]{0,39}$/);
 export const entry = z
   .string()
-  .regex(/^src\/pages\/[A-Za-z][A-Za-z0-9_-]{0,60}\.tsx$/);
+  .regex(
+    /^src\/(?:sets\/[a-z][a-z0-9-]{0,39}\/)?pages\/[A-Za-z][A-Za-z0-9_-]{0,60}\.tsx$/,
+  );
 export const board = z.strictObject({
   id: identifier,
   name: z.string().trim().min(1).max(64).optional(),
@@ -57,7 +59,7 @@ export type SegmentAnnotation = z.infer<typeof segmentAnnotation>;
 export const layout = z.strictObject({
   boards: z
     .array(board)
-    .max(16)
+    .max(40)
     .refine((items) => new Set(items.map((i) => i.id)).size === items.length),
   camera: z
     .strictObject({

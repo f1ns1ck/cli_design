@@ -29,14 +29,20 @@ export async function source(root: string, file: string) {
 export class Previews {
   private cache = new Map<string, Cache>();
   constructor(private build: typeof esbuild) {}
-  private async compile(root: string, entry: string, force: boolean) {
+  private async compile(
+    root: string,
+    entry: string,
+    force: boolean,
+    reads: Map<string, Promise<string>>,
+  ) {
     const key = join(root, entry),
       prev = this.cache.get(key);
     const files = new Map<string, string>();
     async function load(path: string) {
       if (files.size >= 48) throw Error("Too many files");
       try {
-        const contents = await source(root, path);
+        if (!reads.has(path)) reads.set(path, source(root, path));
+        const contents = await reads.get(path)!;
         files.set(path, hash(contents));
         return contents;
       } catch {
@@ -82,7 +88,12 @@ export class Previews {
                   throw Error("Forbidden import " + args.path);
                 let path = posix.join(posix.dirname(args.importer), args.path);
                 if (!posix.extname(path)) path += ".tsx";
-                if (!path.startsWith("src/")) throw Error("Outside src");
+                const scope = entry.match(/^src\/sets\/[^/]+\//)?.[0] ?? "src/";
+                if (
+                  !path.startsWith(scope) ||
+                  (scope === "src/" && path.startsWith("src/sets/"))
+                )
+                  throw Error("Outside src");
                 return { namespace: "local", path };
               });
               api.onLoad({ filter: /.*/, namespace: "react" }, () => ({
@@ -124,11 +135,12 @@ export class Previews {
   }
   async state(root: string, project: Project, force = false) {
     const pages = new Map<string, Cache>();
+    const reads = new Map<string, Promise<string>>();
     const previews = [];
     for (const b of project.layout.boards) {
       if (!b.entry) continue;
       if (!pages.has(b.entry))
-        pages.set(b.entry, await this.compile(root, b.entry, force));
+        pages.set(b.entry, await this.compile(root, b.entry, force, reads));
       const item = pages.get(b.entry)!;
       previews.push({
         id: b.id,

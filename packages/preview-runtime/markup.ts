@@ -76,6 +76,10 @@ export const change = z.strictObject({
     ])
     .default("edit"),
   text: z.string().max(2000).optional(),
+  link: z
+    .string()
+    .regex(/^(?:[a-z][a-z0-9-]{0,39})?$/)
+    .optional(),
   targetKey: z
     .string()
     .regex(/^[a-f0-9]{20}$/)
@@ -122,6 +126,22 @@ function parse(path: string, code: string) {
   visit(file);
   return nodes;
 }
+export function remapLinks(
+  path: string,
+  code: string,
+  ids: Map<string, string>,
+) {
+  for (const node of [...parse(path, code).values()].reverse()) {
+    const init = attr(node, "data-design-link")?.initializer;
+    const dest = ids.get(literal(init) ?? "");
+    if (init && dest)
+      code =
+        code.slice(0, init.getStart()) +
+        JSON.stringify(dest) +
+        code.slice(init.end);
+  }
+  return code;
+}
 export function instrument(path: string, code: string) {
   if (!path.endsWith(".tsx")) return code;
   for (const [key, n] of [...parse(path, code)].reverse()) {
@@ -164,6 +184,7 @@ export function locate(
     tag,
     id: literal(attr(open, "data-design-id")?.initializer),
     text: txt?.text.trim(),
+    link: literal(attr(open, "data-design-link")?.initializer),
     alt: literal(attr(open, "alt")?.initializer),
   };
   function apply(p: z.infer<typeof change>) {
@@ -270,6 +291,7 @@ export function locate(
               "}</button>";
       return code.slice(0, at) + added + code.slice(at);
     }
+    if (p.link !== undefined) attribute("data-design-link", json(p.link));
     if (p.text !== undefined) {
       if (!txt)
         throw Error("Динамический текст изменяется в исходнике через Codex");

@@ -1,6 +1,8 @@
 $ErrorActionPreference = 'Stop'
 Push-Location (Split-Path $PSScriptRoot -Parent)
 try {
+  pnpm test
+  if ($LASTEXITCODE) { throw 'Tests failed' }
   $manifest = Get-Content -Raw 'plugin/.codex-plugin/plugin.json' | ConvertFrom-Json
   $version = $manifest.version
   $package = Get-Content -Raw 'package.json' | ConvertFrom-Json
@@ -8,8 +10,6 @@ try {
   $homeDir = if ($env:CODEX_HOME) { $env:CODEX_HOME } else { Join-Path $HOME '.codex' }
   $installed = Join-Path $homeDir "plugins/cache/canvas-local/ai-design-canvas/$version"
   $desktop = Join-Path (Get-AppxPackage OpenAI.Codex).InstallLocation 'app/resources/codex.exe'
-  pnpm test
-  if ($LASTEXITCODE) { throw 'Tests failed' }
   function Get-CanvasDigest([string]$Path) {
     $stream = [System.IO.File]::OpenRead($Path)
     $hash = [System.Security.Cryptography.SHA256]::Create()

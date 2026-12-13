@@ -449,7 +449,17 @@ export function install(nonce: string) {
   window.addEventListener(
     "click",
     (e) => {
-      if (!enabled) return;
+      if (!enabled) {
+        const to = (e.target as Element).closest<HTMLElement>(
+          "[data-design-link]",
+        )?.dataset.designLink;
+        if (to) {
+          e.preventDefault();
+          e.stopImmediatePropagation();
+          parent.postMessage({ kind: "navigate", nonce, to }, "*");
+        }
+        return;
+      }
       e.preventDefault();
       e.stopImmediatePropagation();
       if (moved) return;

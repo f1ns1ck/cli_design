@@ -554,7 +554,7 @@ export function createCanvas(
     get("extra").hidden =
       boards.some((b) => b.id === "dashboard") ||
       !boards.length ||
-      boards.length >= 16;
+      boards.length >= 40;
     for (const b of boards) {
       const name = b.name ?? b.id[0].toUpperCase() + b.id.slice(1);
       if (!elements.has(b.id)) {
@@ -624,7 +624,7 @@ export function createCanvas(
   get("plus").onclick = () => zoom(1.25);
   get("minus").onclick = () => zoom(0.8);
   get("extra").onclick = () => {
-    if (!boards.length || boards.length >= 16) return;
+    if (!boards.length || boards.length >= 40) return;
     const b: Board = { ...place(boards), entry: "src/pages/Dashboard.tsx" };
     if (b.x > 100000) {
       get("status").textContent = "Нет места справа";

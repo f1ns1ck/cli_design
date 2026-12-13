@@ -63,7 +63,7 @@ it.each([
   { path: "../private" },
   { path: "C:\\Users" },
   { prompt: "x".repeat(181) },
-  { variants: 2 },
+  { variants: 5 },
 ])("rejects unknown paths or invalid input %#", async (patch) => {
   expect(
     (
@@ -206,6 +206,75 @@ it("shares only explicit IDs and rejects stale or unknown objects", async () => 
     selection: null,
     stale: true,
   });
+});
+it("isolates variants, edits tokens with checksums and restores shared CSS", async () => {
+  const projectId = "sets-test",
+    brief = { ...initial.brief, variants: 3 };
+  const run = async (name: string, args: Record<string, unknown>) => {
+    const r = await call(name, { projectId, ...args });
+    expect(r.isError, JSON.stringify(r.content).slice(0, 200)).not.toBe(true);
+    return r.structuredContent as any;
+  };
+  const state = await run("canvas_create_project", { brief });
+  const files = [
+    {
+      path: "App.tsx",
+      text: 'import "./tokens.css"; export default function App(){return <button>Click</button>}',
+    },
+    {
+      path: "tokens.css",
+      text: "/* --bg: #000000; */ :root {--bg:#abcdef; --space: 12px;}",
+    },
+  ];
+  const start = await run("canvas_add_set", {
+    expectedRevision: state.revision,
+    files,
+  });
+  const artboardId = start.boards[0].id;
+  const clone = await run("canvas_add_set", {
+    artboardId,
+    expectedRevision: start.revision,
+  });
+  const args = {
+    artboardId: clone.boards[0].id,
+    expectedRevision: clone.revision,
+  };
+  const t = await run("canvas_tokens", args);
+  expect(t.items).toEqual([
+    { name: "--bg", value: "#abcdef" },
+    { name: "--space", value: "12px" },
+  ]);
+  const patch = { name: "--space", value: "2rem", checksum: t.checksum };
+  const edit = await run("canvas_tokens", { ...args, patch });
+  const readArgs = { ...args, expectedRevision: edit.revision };
+  expect((await run("canvas_tokens", readArgs)).items[1].value).toBe("2rem");
+  expect(
+    (await run("canvas_tokens", { ...readArgs, artboardId })).items[1].value,
+  ).toBe("12px");
+  expect(
+    (await call("canvas_tokens", { projectId, ...readArgs, patch })).isError,
+  ).toBe(true);
+  expect(
+    (
+      await call("canvas_tokens", {
+        projectId,
+        ...readArgs,
+        patch: { ...patch, value: "url(http://example.com)" },
+      })
+    ).isError,
+  ).toBe(true);
+  const restored = await run("canvas_restore", {
+    expectedRevision: edit.revision,
+    snapshotId: edit.undo,
+  });
+  expect(
+    (
+      await run("canvas_tokens", {
+        ...args,
+        expectedRevision: restored.revision,
+      })
+    ).items[1].value,
+  ).toBe("12px");
 });
 it("rejects junction at the project boundary", async () => {
   const path = join(root, ".design-canvas");

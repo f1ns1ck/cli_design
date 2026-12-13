@@ -1,5 +1,5 @@
 import { build } from "esbuild";
-import { mkdir, readFile, writeFile, copyFile } from "node:fs/promises";
+import { rename, mkdir, readFile, writeFile, copyFile } from "node:fs/promises";
 import { realpathSync } from "node:fs";
 
 const out = "plugin/dist";
@@ -52,3 +52,12 @@ await build({
   format: "cjs",
   legalComments: "eof",
 });
+// Desktop watches the marketplace. Publish the release version after all bundles exist.
+const manifestPath="plugin/.codex-plugin/plugin.json";
+const manifest=JSON.parse(await readFile(manifestPath,"utf8"));
+const {version}=JSON.parse(await readFile("package.json","utf8"));
+if(manifest.version!==version){
+  const tmp=manifestPath+"."+process.pid+".tmp";
+  await writeFile(tmp,JSON.stringify({...manifest,version},null,2)+"\n",{flag:"wx"});
+  await rename(tmp,manifestPath);
+}

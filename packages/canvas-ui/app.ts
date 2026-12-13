@@ -1,11 +1,11 @@
-import {previewDocument} from "../preview-runtime/document";
+import { previewDocument } from "../preview-runtime/document";
 import { createCanvas } from "./camera";
 import type { Layout } from "../contracts";
 import { App } from "@modelcontextprotocol/ext-apps";
 import type { Project } from "../contracts";
 import { fixture } from "../preview-runtime/fixtures";
 
-const app = new App({ name: "AI Design Canvas", version: "0.4.0" });
+const app = new App({ name: "AI Design Canvas", version: "0.5.2" });
 const el = <T extends HTMLElement = HTMLElement>(id: string) =>
   document.getElementById(id) as T;
 const world = el("world"),
@@ -24,6 +24,7 @@ const save = el<HTMLButtonElement>("save"),
   ping = el<HTMLButtonElement>("ping");
 const promptField = el<HTMLInputElement>("prompt"),
   style = el<HTMLSelectElement>("style"),
+  variants = el<HTMLSelectElement>("variants"),
   theme = el<HTMLSelectElement>("theme");
 let current: Project | undefined;
 let dirty = false;
@@ -145,11 +146,13 @@ function show(data: Project) {
   promptField.value = data.brief.prompt;
   style.value = data.brief.style;
   theme.value = data.brief.theme;
+  variants.value = String(data.brief.variants);
   document.querySelector("summary span")!.textContent =
     style.selectedOptions[0].text +
     " · " +
     theme.selectedOptions[0].text +
-    " · 1 вариант";
+    " · Вариантов " +
+    data.brief.variants;
   status.textContent =
     data.id +
     " · v" +
@@ -161,7 +164,7 @@ function show(data: Project) {
 app.ontoolresult = (result) => {
   if (result.structuredContent) show(result.structuredContent as Project);
 };
-for (const input of [promptField, style, theme])
+for (const input of [promptField, style, theme, variants])
   input.oninput = () => {
     dirty = true;
     send.disabled = true;
@@ -211,7 +214,7 @@ save.onclick = () =>
         prompt: promptField.value,
         style: style.value,
         theme: theme.value,
-        variants: 1,
+        variants: Number(variants.value),
       },
     });
     show(data);
@@ -293,7 +296,7 @@ async function render(data: State) {
       "');try{void parent.document}catch{if(typeof process==='undefined'&&typeof require==='undefined')parent.postMessage({kind:'fixture-ready',nonce:'" +
       nonce +
       "'},'*')}";
-    frame.srcdoc=previewDocument(runtime,js,css,bg,check);
+    frame.srcdoc = previewDocument(runtime, js, css, bg, check);
   }
   el("isolation").textContent =
     ready.size + " / " + frames.size + " изолировано";

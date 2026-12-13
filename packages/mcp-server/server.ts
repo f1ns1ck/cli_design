@@ -27,7 +27,7 @@ const previews = new Previews(
 const projectId = identifier.default("nexus");
 const storeFor = (id: string) => new Store(root, id);
 const dir = async (s: Store) => dirname(await s.path());
-const server = new McpServer({ name: "design-canvas", version: "0.4.0" });
+const server = new McpServer({ name: "design-canvas", version: "0.5.2" });
 const visibility: ("model" | "app")[] = ["model", "app"];
 const annotations = {
   readOnlyHint: true,
@@ -231,7 +231,10 @@ registerAppTool(
 );
 import { registerEditor } from "./editor";
 registerEditor(server, storeFor, previews);
-import {registerScreenshot} from "./screenshot";registerScreenshot(server,storeFor,previews);
+import { registerStudio } from "./studio";
+registerStudio(server, storeFor, previews);
+import { registerScreenshot } from "./screenshot";
+registerScreenshot(server, storeFor, previews);
 registerAppResource(server, "AI Design Canvas", uri, {}, async () => ({
   contents: [
     {

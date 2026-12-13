@@ -215,6 +215,7 @@
       ><button id="ping" disabled>Ping</button
       ><button id="extra">+ Dashboard</button>
     </div>
+    <button id="studio-open">Варианты · Токены · Импорт · Экспорт ↗</button>
     <details open>
       <summary>Бриф <span>Tech · Dark · 1 вариант</span></summary>
       <div class="row">
@@ -231,11 +232,28 @@
             <option value="light">Light</option>
           </select></label
         >
+        <label>Варианты<select id="variants"><option>1</option><option>2</option><option>3</option><option>4</option></select></label>
         <button id="save" disabled>Сохранить</button
         ><button id="send" hidden>Передать в чат</button>
       </div>
     </details>
   </section>
+  <dialog id="studio" aria-label="Дизайн проекта">
+    <div class="pt"><b>Дизайн проекта</b><button id="studio-close" aria-label="Закрыть">×</button></div>
+    <div class="studio-content">
+      <label>Страница<select id="studio-target"></select></label>
+      <div class="pair"><button id="fork">Новый вариант</button><button id="export-png">PNG</button><button id="export-pdf">PDF</button></div>
+      <p>Вариант копирует связанный набор страниц. Экспорт сохраняет выбранную рамку в папку .editor.</p>
+      <h4>Дизайн-токены</h4>
+      <small id="token-file"></small>
+      <div id="token-list"></div>
+      <h4>Импорт проекта</h4>
+      <p>Выберите папку src с App.tsx или pages/*.tsx. Будут скопированы локальные TSX, TS и CSS. До 48 файлов, 3 МБ.</p>
+      <label id="folder-button">Выбрать папку src<input id="import-dir" type="file" webkitdirectory multiple aria-label="Папка src"></label>
+      <button id="import-set" disabled>Добавить на холст</button>
+      <output id="studio-report" role="status"></output>
+    </div>
+  </dialog>
   <output id="status" role="status">Подключение MCP…</output>
   <script>
     /*app*/
