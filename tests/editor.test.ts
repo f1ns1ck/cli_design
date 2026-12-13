@@ -65,3 +65,29 @@ it("keeps explicit keys stable across unrelated source inserts", () => {
   ).toBe("go");
   expect(locate(path, src, "00000000000000000000", "Start")).toBeUndefined();
 });
+function keyFor(tag: string) {
+  return instrument(path, src).match(
+    new RegExp("<" + tag + ' data-canvas-key="([^"]+)'),
+  )![1];
+}
+it("moves complete siblings in both directions preserving handlers", () => {
+  const a = pick(src, "button").apply({
+    action: "after",
+    targetKey: keyFor("h1"),
+  });
+  const b = pick(src, "h1").apply({
+    action: "before",
+    targetKey: keyFor("button"),
+  });
+  expect(a).toEqual(b);
+  expect(a).toContain("</h1><button");
+  expect(a).toContain("onClick={go}");
+  expect(() => transformSync(a, { loader: "tsx" })).not.toThrow();
+});
+it("rejects invalid reorder destinations and moves between parents", () => {
+  for (const key of [keyFor("button"), keyFor("em"), "00000000000000000000"]) {
+    expect(() =>
+      pick(src, "button").apply({ action: "before", targetKey: key }),
+    ).toThrow();
+  }
+});

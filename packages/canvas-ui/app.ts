@@ -5,7 +5,7 @@ import { App } from "@modelcontextprotocol/ext-apps";
 import type { Project } from "../contracts";
 import { fixture } from "../preview-runtime/fixtures";
 
-const app = new App({ name: "AI Design Canvas", version: "0.3.6" });
+const app = new App({ name: "AI Design Canvas", version: "0.4.0" });
 const el = <T extends HTMLElement = HTMLElement>(id: string) =>
   document.getElementById(id) as T;
 const world = el("world"),

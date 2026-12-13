@@ -655,3 +655,12 @@ summary span {
 #source{white-space:pre-wrap;overflow-wrap:anywhere;user-select:text;color:#d9ceff;font:12px/1.6 Consolas,monospace}
 #presets button{height:30px;flex:1;padding:2px;font-size:12px}
 #presets button[aria-pressed=true]{outline:1px solid #cabaff;outline-offset:2px}
+#element-popup{position:fixed;z-index:10000;max-width:calc(100vw - 12px);background:#222225;border:1px solid #44444c;border-radius:12px;padding:5px;box-shadow:0 12px 32px #0006}
+#element-popup button{border:0;background:transparent;text-align:left;padding:9px 12px}
+#element-popup button:hover{background:#ffffff12}
+#element-popup.context-actions button{display:block;width:100%;min-width:158px}
+#element-popup.context-actions button:last-child{color:#ff9b99}
+#element-popup textarea{display:block;font:15px/1.35 system-ui;min-height:84px;resize:vertical}
+#element-popup.inline-edit button:first-of-type{color:#c3b4ff}
+.layer button[data-drop=before]{box-shadow:inset 0 2px #a48aff}
+.layer button[data-drop=after]{box-shadow:inset 0 -2px #a48aff}

@@ -27,6 +27,15 @@ function executable() {
       if (existsSync(path)) return path;
     }
   }
+  if (process.platform === "win32")
+    for (const folder of [
+      process.env["ProgramFiles(x86)"],
+      process.env.ProgramFiles,
+    ]) {
+      if (!folder) continue;
+      const edge = join(folder, "Microsoft/Edge/Application/msedge.exe");
+      if (existsSync(edge)) return edge;
+    }
 }
 export function registerScreenshot(
   server: McpServer,

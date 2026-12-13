@@ -67,6 +67,8 @@ export const change = z.strictObject({
     .enum([
       "edit",
       "duplicate",
+      "before",
+      "after",
       "delete",
       "insertPhoto",
       "insertText",
@@ -74,6 +76,10 @@ export const change = z.strictObject({
     ])
     .default("edit"),
   text: z.string().max(2000).optional(),
+  targetKey: z
+    .string()
+    .regex(/^[a-f0-9]{20}$/)
+    .optional(),
   alt: z.string().max(300).optional(),
   style: styles.optional(),
   image: z
@@ -191,6 +197,22 @@ export function locate(
               : "";
       if (!type || !p.image.startsWith("data:image/" + type + ";"))
         throw Error("INVALID_IMAGE");
+    }
+    if (p.action === "before" || p.action === "after") {
+      const dest = nodes.get(p.targetKey ?? "");
+      if (!dest || dest === open)
+        throw Error("Выберите другой слой в этом файле");
+      const other = ts.isJsxOpeningElement(dest) ? dest.parent : dest;
+      if (
+        other.parent !== el.parent ||
+        (!ts.isJsxElement(el.parent) && !ts.isJsxFragment(el.parent))
+      )
+        throw Error("Перемещение доступно внутри одного JSX-контейнера");
+      const at = p.action === "before" ? other.getStart() : other.end;
+      const piece = code.slice(start, end);
+      return at < start
+        ? code.slice(0, at) + piece + code.slice(at, start) + code.slice(end)
+        : code.slice(0, start) + code.slice(end, at) + piece + code.slice(at);
     }
     if (p.action === "delete" || p.action === "duplicate") {
       if (!ts.isJsxElement(el.parent) && !ts.isJsxFragment(el.parent))

@@ -72,6 +72,63 @@ try {
     await page.screenshot({ path: "docs/hover.png" });
     {
       const beforeGroup = await readFile(file, "utf8");
+      const originalRev = await ui
+        .locator('[data-id="home"] iframe')
+        .getAttribute("data-rev");
+      const undoEdit = async () => {
+        await field("prop-w").waitFor();
+        await page.keyboard.press("Control+z");
+        await ui.getByText("Версия восстановлена").waitFor();
+        await ui
+          .locator('[data-id="home"] iframe[data-rev="' + originalRev + '"]')
+          .waitFor();
+        await home.locator("section > h1 + p").waitFor();
+        assert.equal(await readFile(file, "utf8"), beforeGroup);
+      };
+      const heading = home.locator("h1"),
+        pos = { position: { x: 40, y: 20 } };
+      await heading.dblclick(pos);
+      const edit = ui.locator("#element-popup textarea");
+      await edit.fill("Новый заголовок");
+      await edit.press("Enter");
+      await home
+        .getByText("Новый заголовок", { exact: false })
+        .first()
+        .waitFor();
+      await undoEdit();
+      await heading.click({ ...pos, button: "right" });
+      await ui.getByText("Код слоя", { exact: true }).click();
+      await field("source").waitFor();
+      await click("properties");
+      const box = await heading.boundingBox();
+      await page.mouse.move(box.x + 32, box.y + 13);
+      await page.mouse.down();
+      await page.mouse.move(box.x + 32, box.y + 26, { steps: 4 });
+      await home.locator('[data-guide="x"]').waitFor();
+      await page.mouse.up();
+      await home.locator('[data-guide="x"]').waitFor({ state: "hidden" });
+      const grip = home.locator('[data-resize="e"]');
+      await grip.waitFor();
+      const startWidth = Number(await field("prop-width").inputValue());
+      const gr = await grip.boundingBox();
+      await page.mouse.move(gr.x + gr.width / 2, gr.y + gr.height / 2);
+      await page.mouse.down();
+      await page.mouse.move(gr.x - 28, gr.y, { steps: 5 });
+      await page.mouse.up();
+      assert.ok(Number(await field("prop-width").inputValue()) < startWidth);
+      await page.screenshot({ path: "docs/p4.png" });
+      await click("apply");
+      await field("prop-w").waitFor();
+      assert.notEqual(await readFile(file, "utf8"), beforeGroup);
+      await undoEdit();
+      await heading.click(pos);
+      await field("prop-text").waitFor();
+      const layer = (tag) =>
+        ui.locator('#layers [data-tag="' + tag + '"]').first();
+      await layer("p").dragTo(layer("h1"), { targetPosition: { x: 25, y: 3 } });
+      await home.locator("section > p + h1").waitFor();
+      await undoEdit();
+      console.log("PASS inline / menu / resize / reorder / undo");
       await home.locator("h1").click({ position: { x: 40, y: 20 } });
       await field("prop-text").waitFor();
       await click("code");

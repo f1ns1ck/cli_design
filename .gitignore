@@ -3,3 +3,4 @@ plugin/dist/
 .design-canvas/
 *.log
 .test-output/
+releases/

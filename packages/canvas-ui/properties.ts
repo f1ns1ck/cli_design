@@ -185,6 +185,8 @@ export function properties(
   }
   for (const name of ["properties", "code", "tweaks"])
     get(name).onclick = () => tab(name);
+  let dragging:
+    { item: Layer; frame: HTMLIFrameElement; revision: string } | undefined;
   function showTree() {
     const frame = [...frames.keys()].find(
       (f) => f.parentElement?.dataset.id === id,
@@ -204,6 +206,67 @@ export function properties(
         btn = make("button");
       row.className = "layer";
       btn.dataset.tag = item.tag;
+      btn.draggable = true;
+      btn.ondragstart = (e) => {
+        if (!frame.dataset.rev) return;
+        dragging = { item, frame, revision: frame.dataset.rev };
+        e.dataTransfer?.setData("text/plain", item.tag);
+      };
+      btn.ondragend = () => {
+        dragging = undefined;
+        btn.removeAttribute("data-drop");
+      };
+      const direction = (e: DragEvent) =>
+        e.clientY < btn.getBoundingClientRect().top + btn.offsetHeight / 2
+          ? "before"
+          : "after";
+      btn.ondragover = (e) => {
+        if (dragging?.frame !== frame || dragging.item.key === item.key) return;
+        e.preventDefault();
+        btn.dataset.drop = direction(e);
+      };
+      btn.ondragleave = () => btn.removeAttribute("data-drop");
+      btn.ondrop = (e) => {
+        e.preventDefault();
+        btn.removeAttribute("data-drop");
+        const from = dragging;
+        dragging = undefined;
+        if (
+          !from ||
+          from.frame !== frame ||
+          frame.dataset.rev !== from.revision ||
+          frame.parentElement?.dataset.id !== id ||
+          from.item.key === item.key
+        )
+          return;
+        if (
+          list.some(
+            (x) =>
+              (x.key === from.item.key || x.key === item.key) && x.instance > 0,
+          )
+        ) {
+          message("Нельзя менять порядок экземпляров шаблона");
+          return;
+        }
+        const selection = {
+          artboardId: id,
+          key: from.item.key,
+          instance: from.item.instance,
+          visible: from.item.label,
+          previewRevision: from.revision,
+        };
+        const change = { action: direction(e), targetKey: item.key };
+        guard(() =>
+          commit(async (p) => {
+            const r = await call("canvas_edit_element", {
+              selection,
+              expectedRevision: p.revision,
+              change,
+            });
+            remember(r.undo);
+          }, "Порядок слоёв сохранён"),
+        );
+      };
       btn.title = item.label;
       btn.append(make("span", item.tag), document.createTextNode(item.label));
       btn.setAttribute(
@@ -282,7 +345,105 @@ export function properties(
       presets.append(make("h4", title), line);
     }
   }
+  const popup = make("div");
+  popup.id = "element-popup";
+  popup.hidden = true;
+  document.body.append(popup);
+  function dismiss() {
+    popup.hidden = true;
+    popup.replaceChildren();
+  }
+  document.addEventListener(
+    "pointerdown",
+    (e) => {
+      if (!popup.contains(e.target as Node)) dismiss();
+    },
+    true,
+  );
+  popup.onkeydown = (e) => {
+    e.stopPropagation();
+    if (e.key === "Escape") {
+      e.preventDefault();
+      dismiss();
+    }
+  };
+  function contextual(frame: HTMLIFrameElement, data: any) {
+    if (!["contextmenu", "dblclick"].includes(data.intent) || !data.rect)
+      return;
+    const rect = frame.getBoundingClientRect(),
+      scale = rect.width / frame.offsetWidth;
+    const inline = data.intent === "dblclick";
+    const x = inline ? data.rect.left : data.x,
+      y = inline ? data.rect.top : data.y;
+    if (!Number.isFinite(x) || !Number.isFinite(y)) return;
+    if (inline) {
+      const field = get<HTMLTextAreaElement>("prop-text");
+      if (!field) {
+        message("Двойной клик доступен для редактируемого текста");
+        return;
+      }
+      const editor = make("textarea");
+      editor.maxLength = 2000;
+      editor.value = field.value;
+      editor.setAttribute("aria-label", "Текст на холсте");
+      editor.style.width =
+        Math.min(
+          innerWidth - 40,
+          Math.max(200, Math.min(460, data.rect.width * scale)),
+        ) + "px";
+      const accept = () => {
+        field.value = editor.value;
+        field.dispatchEvent(new Event("input"));
+        dismiss();
+        apply.click();
+      };
+      editor.onkeydown = (e) => {
+        if (e.key === "Enter" && !e.shiftKey && !e.isComposing) {
+          e.preventDefault();
+          accept();
+        }
+      };
+      popup.append(
+        editor,
+        button("Сохранить ↵", accept),
+        button("Отмена", dismiss),
+      );
+    } else {
+      const action = (title: string, fn: () => void) =>
+        button(title, () => {
+          dismiss();
+          fn();
+        });
+      popup.append(
+        action("Родитель", () => post(frame, { type: "up" })),
+        action("Код слоя", () => tab("code")),
+        action("Дублировать", () => get("duplicate").click()),
+        action("Ask Codex", () => get("ask").click()),
+        action("Удалить…", () => {
+          const del = get("remove");
+          del.click();
+          del.scrollIntoView({ block: "nearest" });
+          del.focus();
+        }),
+      );
+    }
+    popup.className = inline ? "inline-edit" : "context-actions";
+    popup.hidden = false;
+    popup.style.left =
+      Math.max(
+        6,
+        Math.min(innerWidth - popup.offsetWidth - 6, rect.left + x * scale),
+      ) + "px";
+    popup.style.top =
+      Math.max(
+        6,
+        Math.min(innerHeight - popup.offsetHeight - 6, rect.top + y * scale),
+      ) + "px";
+    popup.querySelector("textarea")?.select();
+    if (!inline) popup.querySelector("button")?.focus({ preventScroll: true });
+  }
   function clear() {
+    dismiss();
     group = [];
     tree.hidden = get("tabs").hidden = history;
     source.textContent = presets.textContent =
@@ -945,6 +1106,35 @@ export function properties(
       return;
     }
     if (!selecting() || history) return;
+    if (
+      e.data?.kind === "size" &&
+      pick &&
+      pick.key === e.data.key &&
+      group.length === 1
+    ) {
+      for (const [f, nonce] of frames)
+        if (
+          f.contentWindow === e.source &&
+          nonce === e.data.nonce &&
+          f.dataset.rev === pick.previewRevision &&
+          f.parentElement?.dataset.id === id
+        ) {
+          for (const key of ["width", "height"]) {
+            const value = e.data[key],
+              field = get<HTMLInputElement>("prop-" + key);
+            if (
+              field &&
+              Number.isInteger(value) &&
+              value >= 1 &&
+              value <= 5000
+            ) {
+              field.value = String(value);
+              field.dispatchEvent(new Event("input"));
+            }
+          }
+        }
+      return;
+    }
     if (e.data?.kind === "move" && pick && pick.key === e.data.key) {
       const { x, y } = e.data;
       if (
@@ -1086,6 +1276,7 @@ export function properties(
         element(frame, selection, hint, styles, repeat);
         quick();
         pickHint = hint;
+        contextual(frame, e.data);
         if (!askComposer.hidden) renderAskSummary();
       });
     }
@@ -1410,10 +1601,9 @@ export function properties(
       send("delete");
     });
     del.id = "remove";
-    row(
-      button("Дублировать", () => send("duplicate")),
-      del,
-    );
+    const duplicate = button("Дублировать", () => send("duplicate"));
+    duplicate.id = "duplicate";
+    row(duplicate, del);
   }
   function externalChange() {
     undo = [];

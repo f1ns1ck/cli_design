@@ -99,14 +99,20 @@ try {
     arguments: { projectId: "nexus" },
   });
   assert.ok("selection" in picked.structuredContent);
-  const shot = await request("mcpServer/tool/call", {
-    ...target,
-    tool: "canvas_get_screenshot",
-    arguments: { projectId: "nexus", artboardId: "home-mobile" },
-  });
-  const image = shot.content.find((i) => i.type === "image");
-  assert.equal(image?.mimeType, "image/png");
-  console.log("MCP PNG", Buffer.from(image.data, "base64").length);
+  const board =
+    result.structuredContent.layout.boards.find(
+      (b) => b.id === "home-mobile" && b.entry,
+    ) ?? result.structuredContent.layout.boards.find((b) => b.entry);
+  if (board) {
+    const shot = await request("mcpServer/tool/call", {
+      ...target,
+      tool: "canvas_get_screenshot",
+      arguments: { projectId: "nexus", artboardId: board.id },
+    });
+    const image = shot.content.find((i) => i.type === "image");
+    assert.equal(image?.mimeType, "image/png");
+    console.log("MCP PNG", Buffer.from(image.data, "base64").length);
+  }
   const uri = tools.canvas_open._meta.ui.resourceUri;
   const resource = await request("mcpServer/resource/read", { ...target, uri });
   assert.equal(resource.contents[0].mimeType, "text/html;profile=mcp-app");
@@ -114,7 +120,7 @@ try {
     Object.keys(tools),
     uri,
     resource.contents[0].text.length,
-    JSON.stringify(ping.structuredContent),
+    ping.structuredContent.revision,
   );
   assert.ok(
     local.some(

@@ -94,12 +94,106 @@ export function install(nonce: string) {
     characterData: true,
   });
   layers();
+  const grips = ["e", "s", "se"].map((dir) => {
+    const grip = document.createElement("div");
+    grip.dataset.resize = dir;
+    grip.style.cssText =
+      "position:fixed;display:none;width:14px;height:14px;background:white;border:3px solid #9777ff;box-sizing:border-box;border-radius:4px;transform:translate(-50%,-50%);z-index:2147483647;pointer-events:auto;cursor:" +
+      dir +
+      "-resize";
+    document.body.append(grip);
+    return grip;
+  });
+  const guides = ["x", "y"].map((axis) => {
+    const line = document.createElement("div");
+    line.dataset.guide = axis;
+    line.style.cssText =
+      "position:fixed;display:none;pointer-events:none;z-index:2147483646;background:#ff65bd;" +
+      (axis === "x"
+        ? "top:0;width:2px;height:100vh"
+        : "left:0;height:2px;width:100vw");
+    document.body.append(line);
+    return line;
+  });
+  let sizing:
+    { dir: string; x: number; y: number; w: number; h: number } | undefined;
+  function endGesture() {
+    sizing = undefined;
+    drag = undefined;
+    for (const line of guides) line.style.display = "none";
+  }
+  function snap(r: DOMRect, delta: number, vertical: boolean) {
+    const from = vertical ? r.top : r.left,
+      size = vertical ? r.height : r.width;
+    const points = [
+      0,
+      (vertical ? innerHeight : innerWidth) / 2,
+      vertical ? innerHeight : innerWidth,
+    ];
+    for (const node of Array.from(chosen!.parentElement?.children ?? []).slice(
+      0,
+      120,
+    )) {
+      if (node === chosen || !node.getClientRects().length) continue;
+      const rect = node.getBoundingClientRect();
+      points.push(
+        ...(vertical
+          ? [rect.top, rect.bottom, (rect.top + rect.bottom) / 2]
+          : [rect.left, rect.right, (rect.left + rect.right) / 2]),
+      );
+    }
+    let distance = 5,
+      match = 0;
+    for (const a of [from, from + size / 2, from + size])
+      for (const b of points) {
+        const diff = b - a - delta;
+        if (Math.abs(diff) < Math.abs(distance)) {
+          distance = diff;
+          match = b;
+        }
+      }
+    const guide = guides[vertical ? 1 : 0];
+    guide.style.display = distance === 5 ? "none" : "block";
+    guide.style[vertical ? "top" : "left"] = match + "px";
+    return distance === 5 ? 0 : distance;
+  }
   function highlight(node?: HTMLElement) {
     for (const [el, { mark }] of extras) paint(mark, el);
     paint(overlay, chosen);
+    const r = chosen?.getBoundingClientRect();
+    for (const grip of grips) {
+      const dir = grip.dataset.resize!;
+      if (
+        !r ||
+        extras.size ||
+        !r.width ||
+        !r.height ||
+        r.top >= innerHeight ||
+        r.left >= innerWidth ||
+        r.bottom <= 0 ||
+        r.right <= 0
+      ) {
+        grip.style.display = "none";
+        continue;
+      }
+      Object.assign(grip.style, {
+        display: "block",
+        left:
+          Math.min(
+            innerWidth - 8,
+            r.left + r.width * (dir.includes("e") ? 1 : 0.5),
+          ) + "px",
+        top:
+          Math.min(
+            innerHeight - 8,
+            r.top + r.height * (dir.includes("s") ? 1 : 0.5),
+          ) + "px",
+      });
+    }
     paint(hover, node === chosen ? undefined : node);
   }
   const reset = () => {
+    endGesture();
     for (const [el, { old, mark }] of extras) {
       mark.remove();
       if (old === null) el.removeAttribute("style");
@@ -119,7 +213,14 @@ export function install(nonce: string) {
     chosen = undefined;
     highlight();
   };
-  function pick(target: HTMLElement, additive = false, reselect = false) {
+  function pick(
+    target: HTMLElement,
+    additive = false,
+    reselect = false,
+    intent = "",
+    x = 0,
+    y = 0,
+  ) {
     reset();
     chosen = target;
     old = target.getAttribute("style");
@@ -134,6 +235,10 @@ export function install(nonce: string) {
     parent.postMessage(
       {
         kind: "pick",
+        intent,
+        x,
+        y,
+        rect: target.getBoundingClientRect().toJSON(),
         additive,
         reselect,
         instance: matches(key!).indexOf(target),
@@ -200,6 +305,25 @@ export function install(nonce: string) {
         return;
       }
       moved = false;
+      if (
+        enabled &&
+        chosen &&
+        e.button === 0 &&
+        grips.includes(e.target as HTMLDivElement)
+      ) {
+        const grip = e.target as HTMLElement,
+          css = getComputedStyle(chosen);
+        sizing = {
+          dir: grip.dataset.resize!,
+          x: e.clientX,
+          y: e.clientY,
+          w: parseFloat(css.width) || chosen.getBoundingClientRect().width,
+          h: parseFloat(css.height) || chosen.getBoundingClientRect().height,
+        };
+        grip.setPointerCapture(e.pointerId);
+        e.preventDefault();
+        return;
+      }
       if (enabled && e.button === 0) e.preventDefault();
       if (
         !enabled ||
@@ -238,13 +362,32 @@ export function install(nonce: string) {
         return;
       }
       if (!enabled) return;
+      if (chosen && sizing) {
+        moved = true;
+        const limit = (v: number) => Math.max(1, Math.min(5000, Math.round(v)));
+        const width = sizing.dir.includes("e")
+          ? limit(sizing.w + e.clientX - sizing.x)
+          : undefined;
+        const height = sizing.dir.includes("s")
+          ? limit(sizing.h + e.clientY - sizing.y)
+          : undefined;
+        parent.postMessage(
+          { kind: "size", nonce, key: chosen.dataset.canvasKey, width, height },
+          "*",
+        );
+        return;
+      }
       if (chosen && drag) {
         const dx = e.clientX - drag.x,
           dy = e.clientY - drag.y;
         if (!moved && Math.hypot(dx, dy) < 3) return;
         moved = true;
-        const x = Math.round(dx + drag.dx),
+        let x = Math.round(dx + drag.dx),
           y = Math.round(dy + drag.dy);
+        const current = getComputedStyle(chosen).translate.split(" ");
+        const r = chosen.getBoundingClientRect();
+        x += Math.round(snap(r, x - (parseFloat(current[0]) || 0), false));
+        y += Math.round(snap(r, y - (parseFloat(current[1]) || 0), true));
         chosen.style.translate = x + "px " + y + "px";
         highlight(chosen);
         parent.postMessage(
@@ -263,7 +406,7 @@ export function install(nonce: string) {
   window.addEventListener(
     "pointerup",
     () => {
-      drag = undefined;
+      endGesture();
       endMiddlePan();
     },
     true,
@@ -271,7 +414,7 @@ export function install(nonce: string) {
   window.addEventListener(
     "pointercancel",
     () => {
-      drag = undefined;
+      endGesture();
       endMiddlePan();
     },
     true,
@@ -290,6 +433,19 @@ export function install(nonce: string) {
     },
     true,
   );
+  for (const name of ["dblclick", "contextmenu"] as const)
+    window.addEventListener(
+      name,
+      (e: MouseEvent) => {
+        if (!enabled) return;
+        const node = target(e);
+        if (!node) return;
+        e.preventDefault();
+        e.stopImmediatePropagation();
+        pick(node, false, false, name, e.clientX, e.clientY);
+      },
+      true,
+    );
   window.addEventListener(
     "click",
     (e) => {
