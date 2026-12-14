@@ -2,15 +2,21 @@ import { chromium } from "playwright-core";
 import { mkdtemp, cp, rm, readFile, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
-import { spawn } from "node:child_process";
+import { spawn, execFileSync } from "node:child_process";
+import { pathToFileURL } from "node:url";
 import { createInterface } from "node:readline";
 import assert from "node:assert/strict";
 const dir = await mkdtemp(join(tmpdir(), "Canvas P3 "));
-await cp(
-  ".design-canvas/projects/nexus",
-  join(dir, ".design-canvas/projects/nexus"),
-  { recursive: true },
-);
+if (["projects", "layers", "layout"].includes(process.argv[4])) {
+  execFileSync(process.execPath, ["scripts/nexus.mjs", dir], {
+    windowsHide: true,
+  });
+} else
+  await cp(
+    ".design-canvas/projects/nexus",
+    join(dir, ".design-canvas/projects/nexus"),
+    { recursive: true },
+  );
 const child = spawn(
   process.execPath,
   [resolve(process.argv[3] || "plugin/dist/preview.cjs"), "--workspace", dir],
@@ -66,7 +72,86 @@ try {
     await click("fit");
     await ui.getByText("Холст сохранён", { exact: false }).waitFor();
     assert.ok(await field("panel").isHidden());
-    if (process.argv[4] === "inspector") {
+    if (process.argv[4] === "layout") {
+      await testLayout({ page, ui, home, field, click, file });
+    } else if (process.argv[4] === "layers") {
+      await testLayers({ page, ui, board, click, field, dir });
+    } else if (process.argv[4] === "projects") {
+      await testProjects({ page, ui, home, click, field, tool, file, dir });
+    } else if (process.argv[4] === "navigation") {
+      await page.setViewportSize({ width: 1380, height: 800 });
+      const map = field("minimap");
+      const transform = () =>
+        field("world").evaluate((el) => {
+          const m = new DOMMatrix(el.style.transform);
+          return { x: m.e, y: m.f, zoom: m.a };
+        });
+      const stored = async () =>
+        (await tool("canvas_ping")).structuredContent.layout;
+      const initial = await stored();
+      assert.equal(initial.camera, null);
+      assert.ok(await field("fit-selection").isDisabled());
+      await ui.locator('[data-id="home"] > div').click();
+      await ui
+        .locator('[data-id="pricing"] > div')
+        .click({ modifiers: ["Shift"] });
+      assert.equal(await ui.locator(".board.active").count(), 2);
+      const all = await transform();
+      await page.keyboard.press("Shift+2");
+      const group = await transform();
+      assert.ok(group.zoom > all.zoom);
+      await click("map-toggle");
+      await map.waitFor();
+      await page.screenshot({ path: ".test-output/navigation.png" });
+      await map.click({ position: { x: 104, y: 105 } });
+      const jumped = await transform();
+      assert.ok(jumped.y < group.y);
+      const bounds = await map.boundingBox();
+      await page.mouse.move(bounds.x + 104, bounds.y + 105);
+      await page.mouse.down();
+      await page.mouse.move(bounds.x + 116, bounds.y + 87, { steps: 6 });
+      await page.mouse.up();
+      const moved = await transform();
+      assert.ok(moved.x < jumped.x && moved.y > jumped.y);
+      assert.equal(moved.zoom, group.zoom);
+      await map.press("ArrowRight");
+      const final = await transform();
+      assert.ok(final.x < moved.x);
+      assert.equal(await ui.locator(".board.active").count(), 2);
+      const deadline = Date.now() + 5000;
+      while (
+        Math.abs(((await stored()).camera?.x ?? Infinity) - final.x) > 0.01
+      ) {
+        if (Date.now() > deadline) throw Error("Camera not persisted");
+        await new Promise((resolve) => setTimeout(resolve, 100));
+      }
+      assert.deepEqual((await stored()).boards, initial.boards);
+      await page.reload();
+      await ui.getByText("4 / 4 изолировано").waitFor({ state: "attached" });
+      assert.deepEqual(await transform(), final);
+      await click("arrow");
+      await page.keyboard.press("m");
+      await map.waitFor();
+      for (const width of [1080, 881, 671, 390, 320]) {
+        await page.setViewportSize({ width, height: 763 });
+        const dock = await ui.locator('nav[aria-label="Холст"]').boundingBox();
+        const scale = await field("scale").boundingBox();
+        assert.ok(dock.x >= 0 && scale.x >= 0, `clipped at ${width}`);
+        assert.ok(
+          dock.x + dock.width <= scale.x || scale.y + scale.height <= dock.y,
+          `overlap at ${width}`,
+        );
+        if (width === 320)
+          await page.screenshot({ path: ".test-output/navigation-narrow.png" });
+      }
+      await map.press("Escape");
+      assert.ok(await map.isHidden());
+      await page.keyboard.press("Shift+1");
+      assert.ok((await transform()).zoom < final.zoom);
+      console.log(
+        "PASS group fit, minimap click / drag / keyboard, camera persistence and narrow layout",
+      );
+    } else if (process.argv[4] === "inspector") {
       await page.setViewportSize({ width: 1150, height: 875 });
       await home.locator("h1").click({ position: { x: 40, y: 20 } });
       await field("prop-text").waitFor();
@@ -484,6 +569,240 @@ try {
   child.kill();
   await rm(dir, { recursive: true, force: true, maxRetries: 3 });
 }
+async function testLayout({ page, ui, home, field, click, file }) {
+  await page.setViewportSize({ width: 1280, height: 910 });
+  const select = async () => {
+    await home.locator("section > p").click();
+    await field("prop-text").waitFor();
+    await ui.locator('#layers [data-tag="section"]').click();
+    await field("choose-photo").waitFor();
+  };
+  await select();
+  await field("prop-display").selectOption("flex");
+  await field("prop-flexDirection").selectOption("column");
+  await field("prop-flexWrap").selectOption("wrap");
+  await field("prop-gap").fill("12");
+  await click("apply");
+  await field("prop-w").waitFor();
+  await home.locator('section[style*="flex"]').waitFor();
+  assert.equal(
+    await home
+      .locator("section")
+      .evaluate((el) => getComputedStyle(el).flexDirection),
+    "column",
+  );
+  assert.match(await readFile(file, "utf8"), /flexWrap:\s*"wrap"/);
+  await select();
+  await field("prop-display").selectOption("grid");
+  await field("prop-columns").fill("2");
+  await field("prop-columnGap").fill("24");
+  await field("prop-gridAutoFlow").selectOption("row");
+  await field("prop-rows").scrollIntoViewIfNeeded();
+  await page.screenshot({ path: ".test-output/layout-grid.png" });
+  await click("apply");
+  await field("prop-w").waitFor();
+  await home.locator('section[style*="grid"]').waitFor();
+  assert.equal(
+    await home
+      .locator("section")
+      .evaluate(
+        (el) => getComputedStyle(el).gridTemplateColumns.split(" ").length,
+      ),
+    2,
+  );
+  await home.locator("section > p").click();
+  await field("prop-gridColumn").fill("1 / -1");
+  await click("apply");
+  await field("prop-w").waitFor();
+  await home.locator('section > p[style*="grid-column"]').waitFor();
+  await select();
+  await field("photo").setInputFiles("docs/p2.png");
+  await ui.locator("#insert-photo:enabled").waitFor();
+  await field("prop-alt").fill("Пример макета");
+  await ui.getByRole("button", { name: "Фокус 100% 0%", exact: true }).click();
+  await click("insert-photo");
+  await field("prop-w").waitFor();
+  await home.locator('img[alt="Пример макета"]').waitFor();
+  await ui.locator('#layers [data-tag="img"]').first().click();
+  await field("prop-alt").waitFor();
+  assert.equal(await field("prop-fx").inputValue(), "100");
+  await field("photo").setInputFiles("docs/p0.png");
+  await ui.locator("#recent-photos button").nth(1).waitFor();
+  await field("prop-alt").fill("Замена");
+  await field("prop-objectFit").selectOption("contain");
+  await field("prop-fx").fill("33");
+  await page.screenshot({ path: ".test-output/layout-photo.png" });
+  await click("apply");
+  await field("prop-w").waitFor();
+  await page.reload();
+  const image = home.locator('img[alt="Замена"]');
+  await image.waitFor();
+  assert.deepEqual(
+    await image.evaluate((img) => [
+      getComputedStyle(img).objectFit,
+      getComputedStyle(img).objectPosition,
+      img.naturalWidth > 0,
+    ]),
+    ["contain", "33% 0%", true],
+  );
+  const source = await readFile(file, "utf8");
+  assert.match(source, /gridTemplateColumns/);
+  assert.match(source, /gridColumn:/);
+  console.log(
+    "PASS Flexbox, Grid, child placement, photo insert / replace / focus and persisted reload",
+  );
+}
+
+async function testLayers({ page, ui, board, click, field, dir }) {
+  const dashboard = board("dashboard");
+  const file = join(
+    dir,
+    ".design-canvas/projects/nexus/src/pages/Dashboard.tsx",
+  );
+  const original = await readFile(file, "utf8");
+  const layer = (tag) => ui.locator(`#layers [data-tag="${tag}"]`);
+  await page.setViewportSize({ width: 1340, height: 980 });
+  await dashboard.locator("article .line button").click();
+  await field("prop-dx").waitFor();
+  await layer("button")
+    .last()
+    .dragTo(layer("article"), { targetPosition: { x: 40, y: 14 } });
+  await dashboard.locator("article > button").waitFor();
+  await field("prop-w").waitFor();
+  await page.keyboard.press("Control+z");
+  await dashboard.locator("article .line button").waitFor();
+  assert.equal(await readFile(file, "utf8"), original);
+  await dashboard.locator("article .line button").click();
+  await field("prop-dx").waitFor();
+  await layer("div").first().click();
+  await field("prop-dx").waitFor();
+  await page.keyboard.press("Control+c");
+  await ui.getByText(/Слой скопирован/).waitFor();
+  await layer("article").click();
+  await field("prop-dx").waitFor();
+  await page.keyboard.press("Control+v");
+  await dashboard.locator("article .line button").nth(1).waitFor();
+  const keys = await dashboard
+    .locator("article .line button")
+    .evaluateAll((nodes) => nodes.map((n) => n.dataset.canvasKey));
+  assert.equal(new Set(keys).size, 2);
+  await click("play");
+  await dashboard.locator("article .line button").nth(1).click();
+  await dashboard
+    .getByText(/30 дней/)
+    .nth(1)
+    .waitFor();
+  console.log(
+    "PASS cross-container drag, undo, keyboard copy/paste and interactive children",
+  );
+}
+
+async function testProjects({ page, ui, home, click, field, tool, file, dir }) {
+  const original = await readFile(file, "utf8");
+  const item = (id) => ui.locator(`[data-project="${id}"]`);
+  const act = (id, action) =>
+    item(id).locator(`[data-action="${action}"]`).click();
+  const copy = "nexus-copy";
+  const ready = () =>
+    ui.getByText("4 / 4 изолировано").waitFor({ state: "attached" });
+  await page.setViewportSize({ width: 960, height: 810 });
+  await click("gallery-open");
+  await act("nexus", "duplicate");
+  await field("project-name").fill("Копия макета");
+  await field("project-id").fill(copy);
+  await click("project-confirm");
+  await page.waitForURL(`**/#${copy}`);
+  await ready();
+  const copyFile = join(
+    dir,
+    ".design-canvas/projects",
+    copy,
+    "src/pages/Home.tsx",
+  );
+  assert.equal(await readFile(copyFile, "utf8"), original);
+  await click("gallery-open");
+  await act(copy, "rename");
+  await field("project-name").fill("Второй дизайн");
+  await click("project-confirm");
+  await item(copy).getByText("Второй дизайн").waitFor();
+  await field("gallery-search").fill("Второй");
+  assert.equal(await ui.locator("[data-project]").count(), 1);
+  await field("gallery-search").clear();
+  await page.screenshot({ path: ".test-output/projects.png" });
+  await click("gallery-close");
+  await home.locator("p").first().click();
+  await field("prop-text").fill("Текст только в копии");
+  await click("apply");
+  await home.getByText("Текст только в копии").waitFor();
+  assert.equal(await readFile(file, "utf8"), original);
+  await click("close");
+  await page.reload();
+  await ready();
+  await home.getByText("Текст только в копии").click();
+  await field("prop-text").waitFor();
+  await click("code");
+  await click("export-component");
+  await field("component-report")
+    .filter({ hasText: /\.(zip|tsx)/i })
+    .waitFor();
+  const component = await field("component-report").innerText();
+  assert.ok((await readFile(component)).length > 0);
+  await click("close");
+  await click("menu");
+  await click("studio-open");
+  await field("studio-target").selectOption("home");
+  await click("export-html");
+  await field("studio-report")
+    .filter({ hasText: /\.html/i })
+    .waitFor();
+  const html = await field("studio-report").innerText();
+  assert.match(await readFile(html, "utf8"), /<!doctype html/i);
+  const offline = await page.context().browser().newPage({ offline: true });
+  offline.setDefaultTimeout(6500);
+  const remote = [];
+  await offline.route(/^https?:/, (route) => {
+    remote.push(route.request().url());
+    return route.abort();
+  });
+  await offline.goto(pathToFileURL(html).href);
+  const target =
+    offline.frames().find((frame) => frame !== offline.mainFrame()) ?? offline;
+  await target.getByText("Текст только в копии").waitFor();
+  const demo = target.locator("#root section > button").first();
+  const before = await demo.innerText();
+  await demo.click();
+  assert.notEqual(await demo.innerText(), before);
+  assert.deepEqual(remote, []);
+  await offline.close();
+  await click("studio-close");
+  await page.setViewportSize({ width: 390, height: 790 });
+  await click("gallery-open");
+  await click("project-new");
+  await field("project-name").fill("Чистый проект");
+  await field("project-id").fill("coffee");
+  await field("project-brief").fill("Лендинг кофейни");
+  await click("project-confirm");
+  await field("empty-project").waitFor();
+  assert.equal(await ui.locator(".board").count(), 0);
+  assert.equal(
+    (await tool("canvas_ping", { projectId: "coffee" })).structuredContent.name,
+    "Чистый проект",
+  );
+  await click("gallery-open");
+  await item("nexus").waitFor();
+  assert.ok(
+    await field("gallery").evaluate((e) => e.scrollWidth <= e.clientWidth),
+  );
+  await page.screenshot({ path: ".test-output/projects-mobile.png" });
+  await item("nexus").locator(".project-open").click();
+  await ready();
+  assert.equal(await home.getByText("Текст только в копии").count(), 0);
+  assert.equal(await readFile(file, "utf8"), original);
+  console.log(
+    "PASS gallery, duplicate, rename, edit isolation, reload, React and offline interactive HTML exports, create and reopen",
+  );
+}
+
 async function testStudio({
   page,
   ui,

@@ -11,7 +11,7 @@ async function main() {
   const dist = __dirname;
   const host = await readFile(resolve(dist, "host.js"), "utf8");
 
-  const client = new Client({ name: "canvas-local", version: "0.5.4" });
+  const client = new Client({ name: "canvas-local", version: "0.6.0" });
   await client.connect(
     new StdioClientTransport({
       command: process.execPath,
@@ -84,6 +84,10 @@ async function main() {
         req.url === "/call" &&
         ![
           "canvas_open",
+          "canvas_list_projects",
+          "canvas_create_project",
+          "canvas_duplicate_project",
+          "canvas_rename_project",
           "canvas_ping",
           "canvas_set_brief",
           "canvas_set_layout",
@@ -97,6 +101,8 @@ async function main() {
           "canvas_restore",
           "canvas_export",
           "canvas_export_frame",
+          "canvas_export_html",
+          "canvas_export_component",
           "canvas_tokens",
           "canvas_add_set",
         ].includes(call.name)

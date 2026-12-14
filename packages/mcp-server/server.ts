@@ -8,7 +8,16 @@ import {
   RESOURCE_MIME_TYPE,
 } from "@modelcontextprotocol/ext-apps/server";
 import { z } from "zod";
-import { brief, revision, uri, layout, type Project } from "../contracts";
+import {
+  brief,
+  revision,
+  uri,
+  layout,
+  project,
+  type Project,
+} from "../contracts";
+import { registerProjects } from "./projects";
+import { registerExports } from "./exports";
 import { Store } from "./storage";
 
 const root =
@@ -27,7 +36,7 @@ const previews = new Previews(
 const projectId = identifier.default("nexus");
 const storeFor = (id: string) => new Store(root, id);
 const dir = async (s: Store) => dirname(await s.path());
-const server = new McpServer({ name: "design-canvas", version: "0.5.4" });
+const server = new McpServer({ name: "design-canvas", version: "0.6.0" });
 const visibility: ("model" | "app")[] = ["model", "app"];
 const annotations = {
   readOnlyHint: true,
@@ -131,13 +140,17 @@ registerAppTool(
   {
     ...mutation,
     description: "Create an empty project once. Use a new lowercase slug.",
-    inputSchema: z.strictObject({ projectId: identifier, brief }),
+    inputSchema: z.strictObject({
+      projectId: identifier,
+      name: project.shape.name,
+      brief,
+    }),
   },
   async (a) =>
     reply(
       await storeFor(a.projectId).update(
         0,
-        { brief: a.brief, layout: { boards: [], camera: null } },
+        { name: a.name, brief: a.brief, layout: { boards: [], camera: null } },
         true,
       ),
     ),
@@ -235,6 +248,8 @@ import { registerStudio } from "./studio";
 registerStudio(server, storeFor, previews);
 import { registerScreenshot } from "./screenshot";
 registerScreenshot(server, storeFor, previews);
+registerProjects(server, root);
+registerExports(server, root);
 registerAppResource(server, "AI Design Canvas", uri, {}, async () => ({
   contents: [
     {

@@ -1,6 +1,7 @@
 import { build } from "esbuild";
 import { rename, mkdir, readFile, writeFile, copyFile } from "node:fs/promises";
 import { realpathSync } from "node:fs";
+import { gzipSync } from "node:zlib";
 
 const out = "plugin/dist";
 await mkdir(out, { recursive: true });
@@ -29,7 +30,7 @@ const runtime = await browser("packages/preview-runtime/react.ts");
 await writeFile(out + "/runtime.js", runtime);
 const app = (await browser("packages/canvas-ui/app.ts")).replace(
   '"__CANVAS_RUNTIME__"',
-  () => JSON.stringify(runtime),
+  () => JSON.stringify(gzipSync(runtime, { level: 9 }).toString("base64")),
 );
 const skin = await readFile("packages/canvas-ui/canvas.css", "utf8");
 const shell = (await readFile("packages/canvas-ui/index.html", "utf8")).replace(

@@ -84,6 +84,11 @@ try {
     (item) => item.name === target.server,
   )?.tools;
   for (const name of [
+    "canvas_list_projects",
+    "canvas_duplicate_project",
+    "canvas_rename_project",
+    "canvas_export_html",
+    "canvas_export_component",
     "canvas_get_selection",
     "canvas_edit_element",
     "canvas_edit_elements",

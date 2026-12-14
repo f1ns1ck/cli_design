@@ -1,10 +1,13 @@
+import { snapDrag, type Rect } from "../canvas-core";
+
 export function install(nonce: string) {
   let enabled = false,
     chosen: HTMLElement | undefined,
     old: string | null = null;
   let content: ChildNode | undefined,
     original = "",
-    image: string | null = null;
+    image: { src: string | null; alt: string | null } | undefined,
+    addedPhoto: HTMLImageElement | undefined;
   let drag: { x: number; y: number; dx: number; dy: number } | undefined,
     moved = false;
   let middlePan = false;
@@ -108,54 +111,70 @@ export function install(nonce: string) {
     const line = document.createElement("div");
     line.dataset.guide = axis;
     line.style.cssText =
-      "position:fixed;display:none;pointer-events:none;z-index:2147483646;background:#ff65bd;" +
-      (axis === "x"
-        ? "top:0;width:2px;height:100vh"
-        : "left:0;height:2px;width:100vw");
+      "position:fixed;display:none;pointer-events:none;z-index:2147483646;background:#ff65bd";
     document.body.append(line);
     return line;
   });
   let sizing:
     { dir: string; x: number; y: number; w: number; h: number } | undefined;
+  let zoom = 1;
+  let bounds: Rect;
+  let targets: Rect[] = [];
+
+  function beginSnap(element: HTMLElement) {
+    parent.postMessage({ kind: "snap-zoom", nonce }, "*");
+    const box = (node: Element) => {
+      const { left, top, width, height } = node.getBoundingClientRect();
+      return { x: left, y: top, w: width, h: height };
+    };
+    bounds = box(element);
+    targets = [{ x: 0, y: 0, w: innerWidth, h: innerHeight }];
+    const container = element.parentElement;
+    if (!container) return;
+    // Snapshot once so a flex/grid reflow cannot chase the dragged edge.
+    targets.push(box(container));
+    for (const node of Array.from(container.children).slice(0, 120)) {
+      if (node === element) continue;
+      const rect = box(node);
+      if (rect.w || rect.h) targets.push(rect);
+    }
+  }
+
+  function snap(e: PointerEvent, start: { x: number; y: number }, x: number, y: number) {
+    const min = sizing ? 1 : -9999, max = sizing ? 5000 : 9999;
+    const result = snapDrag(
+      {
+        bounds, handle: sizing?.dir, integer: true,
+        min: { x: min - x, y: min - y },
+        max: { x: max - x, y: max - y },
+      },
+      targets,
+      { x: e.clientX - start.x, y: e.clientY - start.y },
+      zoom, e.altKey,
+    );
+    for (const line of guides) {
+      const g = result.guides.find((g) => g.axis === line.dataset.guide);
+      if (!g) {
+        line.style.display = "none";
+        continue;
+      }
+      const vertical = g.axis === "x";
+      Object.assign(line.style, {
+        display: "block",
+        left: (vertical ? g.pos : g.start) + "px",
+        top: (vertical ? g.start : g.pos) + "px",
+        width: (vertical ? 1.5 / zoom : g.end - g.start) + "px",
+        height: (vertical ? g.end - g.start : 1.5 / zoom) + "px",
+      });
+    }
+    return { x: Math.round(x + result.x), y: Math.round(y + result.y) };
+  }
+
   function endGesture() {
     sizing = undefined;
     drag = undefined;
+    targets = [];
     for (const line of guides) line.style.display = "none";
-  }
-  function snap(r: DOMRect, delta: number, vertical: boolean) {
-    const from = vertical ? r.top : r.left,
-      size = vertical ? r.height : r.width;
-    const points = [
-      0,
-      (vertical ? innerHeight : innerWidth) / 2,
-      vertical ? innerHeight : innerWidth,
-    ];
-    for (const node of Array.from(chosen!.parentElement?.children ?? []).slice(
-      0,
-      120,
-    )) {
-      if (node === chosen || !node.getClientRects().length) continue;
-      const rect = node.getBoundingClientRect();
-      points.push(
-        ...(vertical
-          ? [rect.top, rect.bottom, (rect.top + rect.bottom) / 2]
-          : [rect.left, rect.right, (rect.left + rect.right) / 2]),
-      );
-    }
-    let distance = 5,
-      match = 0;
-    for (const a of [from, from + size / 2, from + size])
-      for (const b of points) {
-        const diff = b - a - delta;
-        if (Math.abs(diff) < Math.abs(distance)) {
-          distance = diff;
-          match = b;
-        }
-      }
-    const guide = guides[vertical ? 1 : 0];
-    guide.style.display = distance === 5 ? "none" : "block";
-    guide.style[vertical ? "top" : "left"] = match + "px";
-    return distance === 5 ? 0 : distance;
   }
   function highlight(node?: HTMLElement) {
     for (const [el, { mark }] of extras) paint(mark, el);
@@ -205,10 +224,17 @@ export function install(nonce: string) {
       else chosen.setAttribute("style", old);
     }
     if (content) content.textContent = original;
-    if (chosen instanceof HTMLImageElement && image !== null)
-      chosen.setAttribute("src", image);
+    if (chosen instanceof HTMLImageElement && image) {
+      for (const key of ["src", "alt"] as const) {
+        const value = image[key];
+        if (value === null) chosen.removeAttribute(key);
+        else chosen.setAttribute(key, value);
+      }
+    }
+    addedPhoto?.remove();
+    addedPhoto = undefined;
     content = undefined;
-    image = null;
+    image = undefined;
     drag = undefined;
     chosen = undefined;
     highlight();
@@ -220,8 +246,21 @@ export function install(nonce: string) {
       " ",
     ))
       styles[name] = String((css as any)[name] ?? "").slice(0, 480);
+    for (const name of [
+      "flexWrap", "flexShrink", "flexBasis", "alignSelf", "order", "rowGap",
+      "columnGap", "alignContent", "justifyItems", "justifySelf", "gridAutoRows",
+      "gridAutoColumns", "gridTemplateRows", "gridAutoFlow", "gridRow", "gridColumn",
+    ] as const) styles[name] = css[name].slice(0, 480);
+    for (const axis of ["gridTemplateColumns", "gridTemplateRows"] as const)
+      styles[axis + "Specified"] = target.style[axis].slice(0, 480);
+    if (target instanceof HTMLImageElement) {
+      styles.imageAlt = target.alt.slice(0, 300);
+      styles.imageWidth = String(target.naturalWidth);
+      styles.imageHeight = String(target.naturalHeight);
+    }
     if (target.parentElement) {
       const inherited = getComputedStyle(target.parentElement);
+      styles.parentDisplay = inherited.display;
       styles.parentTag = target.parentElement.localName;
       styles.parentFont = inherited.fontFamily.slice(0, 480);
       styles.parentColor = inherited.color;
@@ -246,6 +285,7 @@ export function install(nonce: string) {
   ) {
     reset();
     chosen = target;
+    parent.postMessage({ kind: "snap-zoom", nonce }, "*");
     old = target.getAttribute("style");
     highlight(target);
     const styles = inspectStyles(target);
@@ -301,7 +341,7 @@ export function install(nonce: string) {
         ))
     )
       return;
-    if (/^(Escape|Key[VHTFPROLAGS])$/.test(e.code))
+    if (/^(Escape|Key[VHTFPROLAGSM])$/.test(e.code))
       parent.postMessage({ kind: "shortcut", nonce, code: e.code }, "*");
   });
   window.addEventListener(
@@ -331,6 +371,7 @@ export function install(nonce: string) {
       ) {
         const grip = e.target as HTMLElement,
           css = getComputedStyle(chosen);
+        beginSnap(chosen);
         sizing = {
           dir: grip.dataset.resize!,
           x: e.clientX,
@@ -353,11 +394,12 @@ export function install(nonce: string) {
       )
         return;
       const [x, y] = getComputedStyle(chosen).translate.split(" ");
+      beginSnap(chosen);
       drag = {
         x: e.clientX,
         y: e.clientY,
-        dx: parseInt(x) || 0,
-        dy: parseInt(y) || 0,
+        dx: parseFloat(x) || 0,
+        dy: parseFloat(y) || 0,
       };
       chosen.setPointerCapture(e.pointerId);
       e.preventDefault();
@@ -382,13 +424,9 @@ export function install(nonce: string) {
       if (!enabled) return;
       if (chosen && sizing) {
         moved = true;
-        const limit = (v: number) => Math.max(1, Math.min(5000, Math.round(v)));
-        const width = sizing.dir.includes("e")
-          ? limit(sizing.w + e.clientX - sizing.x)
-          : undefined;
-        const height = sizing.dir.includes("s")
-          ? limit(sizing.h + e.clientY - sizing.y)
-          : undefined;
+        const { x, y } = snap(e, sizing, sizing.w, sizing.h);
+        const width = sizing.dir.includes("e") ? x : undefined;
+        const height = sizing.dir.includes("s") ? y : undefined;
         parent.postMessage(
           { kind: "size", nonce, key: chosen.dataset.canvasKey, width, height },
           "*",
@@ -398,14 +436,9 @@ export function install(nonce: string) {
       if (chosen && drag) {
         const dx = e.clientX - drag.x,
           dy = e.clientY - drag.y;
-        if (!moved && Math.hypot(dx, dy) < 3) return;
+        if (!moved && Math.hypot(dx, dy) * zoom < 3) return;
         moved = true;
-        let x = Math.round(dx + drag.dx),
-          y = Math.round(dy + drag.dy);
-        const current = getComputedStyle(chosen).translate.split(" ");
-        const r = chosen.getBoundingClientRect();
-        x += Math.round(snap(r, x - (parseFloat(current[0]) || 0), false));
-        y += Math.round(snap(r, y - (parseFloat(current[1]) || 0), true));
+        const { x, y } = snap(e, drag, drag.dx, drag.dy);
         chosen.style.translate = x + "px " + y + "px";
         highlight(chosen);
         parent.postMessage(
@@ -500,6 +533,10 @@ export function install(nonce: string) {
   window.addEventListener("message", (e) => {
     if (e.source !== parent || e.data?.nonce !== nonce) return;
     const m = e.data;
+    if (m.type === "snap-zoom" && Number.isFinite(m.zoom) && m.zoom >= 0.05 && m.zoom <= 8) {
+      zoom = m.zoom;
+      return;
+    }
     if (
       m.type === "probe" &&
       typeof m.x === "number" &&
@@ -701,9 +738,26 @@ export function install(nonce: string) {
         highlight(chosen);
       }
     }
-    if (enabled && chosen instanceof HTMLImageElement && m.type === "photo") {
-      image ??= chosen.getAttribute("src") ?? "";
-      chosen.src = m.image;
+    if (enabled && chosen && m.type === "photo" && chosen.dataset.canvasKey === m.key) {
+      if (chosen instanceof HTMLImageElement) {
+        image ??= { src: chosen.getAttribute("src"), alt: chosen.getAttribute("alt") };
+        if (m.image) chosen.src = m.image;
+        if (typeof m.alt === "string") chosen.alt = m.alt;
+      } else if (m.insert && m.image) {
+        if (!addedPhoto) {
+          addedPhoto = document.createElement("img");
+          addedPhoto.style.cssText = "width:240px;height:160px;max-width:100%;pointer-events:none";
+          chosen.append(addedPhoto);
+        }
+        if (addedPhoto.getAttribute("src") !== m.image) addedPhoto.src = m.image;
+        addedPhoto.alt = m.alt;
+        addedPhoto.style.objectFit = m.objectFit;
+        addedPhoto.style.objectPosition = m.objectPosition;
+      } else if (m.insert) {
+        addedPhoto?.remove();
+        addedPhoto = undefined;
+      }
+      highlight(chosen);
     }
     if (enabled && chosen && m.type === "up") {
       const container =

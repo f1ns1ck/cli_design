@@ -1,6 +1,6 @@
 # AI Design Canvas for Codex — техническое задание v2
 
-**Статус:** план разработки, не готовая реализация. Заменяет прежний план портирования Open CoDesign.
+**Статус на 14 декабря 2026 года.** В версии 0.6.0 реализованы P5.5 и P6. [Встроенный браузер (Gate B)](docs/host-compatibility.md) проверен на раннем прототипе. Автоматическое открытие нативной панели и полный сценарий из чата ещё требуют проверки. Этот план заменяет прежний план портирования Open CoDesign.
 
 ## 0. Цель и обязательные ограничения
 
@@ -295,43 +295,63 @@ canvas_snapshot(label="Updated CTA")
 
 ## 11. Roadmap — конкретные вертикальные срезы
 
+Отметки опираются на [архитектурные решения](docs/architecture.md), [проверку сборки и обновлений](docs/p2.md), [приёмку Windows](docs/p4.md) и прогоны 0.5.5. На 0.5.5 прошёл 31 тест Vitest. Сценарий `navigation` проверил установленную копию в Chromium на отдельном Nexus. `pnpm test:release` подтвердил установку и повторную установку ZIP с сохранением правок в отдельном профиле.
+
 ### P0. Host integration (blocking)
-- [ ] Новый repo, git, minimal manifest и MCP server.
-- [ ] Открывающаяся панель с mock grid/frames, кнопкой MCP и brief.
+- [x] Новый repo, git, minimal manifest и MCP server.
+- [x] Открывающаяся панель с mock grid/frames, кнопкой MCP и brief через Gate B.
 - [ ] Зафиксировать поддержку right panel, persistence, host messaging и sandbox.
-- [ ] Документировать Gate A/B/C. Не переходить к большому рефакторингу до результата.
+- [x] Документировать Gate A/B/C. Не переходить к большому рефакторингу до результата.
 
 ### P1. Canvas core + статический renderer
-- [ ] Изучить Open Canvas, собрать upstream, проверить license/commit.
-- [ ] Выбрать vendor reuse либо лёгкую собственную камеру, документировать причины.
-- [ ] Pan, zoom-to-cursor, grid, fit, 3 artboards, drag, resize, auto-place.
-- [ ] Сохранение проекта/геометрии, восстановление после перезапуска.
-- [ ] Изолированные HTML fixtures, проверка pointer modes.
-- [ ] Тесты coordinate math, negative coords, layout non-overlap, persistence.
+- [x] Изучить Open Canvas, собрать upstream, проверить license/commit.
+- [x] Выбрать vendor reuse либо лёгкую собственную камеру, документировать причины.
+- [x] Pan, zoom-to-cursor, grid, fit, 3 artboards, drag, resize, auto-place.
+- [x] Сохранение проекта/геометрии, восстановление после перезапуска.
+- [x] Изолированные HTML fixtures, проверка pointer modes.
+- [x] Тесты coordinate math, negative coords, layout non-overlap, persistence.
 
 ### P2. Agent-native generation
-- [ ] Design Skill, brief form, workspace storage, MCP CRUD.
-- [ ] React bundling, watcher, preview revisions, diagnostics.
+- [x] Design Skill, brief form, workspace storage, MCP CRUD.
+- [x] React bundling, watcher, preview revisions, diagnostics.
 - [ ] Codex из обычного чата создаёт Home/Pricing/Dashboard, один дизайн-вариант; все страницы появляются на общем холсте.
-- [ ] Добавить responsive artboard той же страницы, общий CSS/tokens.
-- [ ] Тест: редактирование одного исходника отражается в привязанных artboards, камера не сбрасывается.
+- [x] Добавить responsive artboard той же страницы, общий CSS/tokens.
+- [x] Тест: редактирование одного исходника отражается в привязанных artboards, камера не сбрасывается.
 
 ### P3. Inspect + iteration
-- [ ] Selection/Preview toggle, stable ids, highlight overlay, get_selection.
+- [x] Selection/Preview toggle, stable ids, highlight overlay, get_selection.
 - [ ] Native chat follow-up «Сделай эту кнопку крупнее» меняет нужный источник.
-- [ ] Snapshot/restore, duplicate artboard, export source ZIP; HTML export только для подтверждённых форматов.
-- [ ] Мини-карта/fit-selection при необходимости.
-- [ ] Тесты безопасности bridge, traversal, sandbox, stale selection, build failures.
+- [x] Snapshot/restore, duplicate artboard, export source ZIP.
+- [x] Автономный HTML для поддерживаемых TSX-страниц и статических переходов между ними.
+- [x] Мини-карта и вписывание группы рамок и аннотаций (0.5.5). Проверка на копии Nexus через `node scripts/test-editor.mjs "<Chromium>" plugin/dist/preview.cjs navigation`.
+- [x] Тесты безопасности bridge, traversal, sandbox, stale selection, build failures.
 
 ### P4. Packaging / Windows release
-- [ ] Bundle server/UI, локальный marketplace, установка из чистой копии.
-- [ ] Перезапуск/обновление без потери данных, запуск с путями с пробелами и кириллицей.
-- [ ] Не требует auth/API key/отдельного приложения/ручного запуска MCP.
-- [ ] README: install, usage, troubleshooting, unsupported host capabilities.
+- [x] Bundle server/UI, локальный marketplace, установка из чистой копии.
+- [x] Перезапуск сервера и обновление без потери данных, запуск с путями с пробелами и кириллицей.
+- [x] Не требует auth/API key/отдельного приложения/ручного запуска MCP.
+- [x] README: install, usage, troubleshooting, unsupported host capabilities.
 - [ ] Полный acceptance test в реальном Codex Desktop.
 
 ### P5. После MVP
 Несколько независимых вариантов на одном холсте, дерево страниц/слоёв, annotations, связи экранов, screenshots и визуальная самопроверка агентом, импорт существующего проекта, редактируемые design tokens, экспорт PNG/PDF, производительность десятков рамок. Antigravity и другие агенты — отдельные host adapters, если их официальные механизмы поддерживают UI; core остаётся независимым от Codex.
+
+### P5.5. Визуальное редактирование
+
+- [x] Загрузка и замена фото, повторное использование, подгонка, фокус и текстовое описание.
+- [x] Flexbox и Grid для контейнеров и дочерних элементов с предпросмотром и записью в TSX.
+- [x] Перемещение JSX между контейнерами в одной области видимости, блокировка циклических переносов и отмена.
+- [x] Внутренний буфер слоёв, вставка вложенных элементов с новыми идентификаторами и работающими обработчиками.
+- [x] Привязка к краям и центрам для рамок, аннотаций, групп и слоёв с отключением по Alt.
+
+### P6. Проекты и экспорт
+
+- [x] Галерея с поиском, создание, переименование и переключение проектов.
+- [x] Независимая копия с исходниками, ресурсами и брифом.
+- [x] Интерактивный HTML без сети с переходами между связанными страницами.
+- [x] React-компонент из одного выбранного слоя в ZIP с зависимостями и стилями.
+
+Для 0.6.0 предусмотрены три изолированных сценария. В `node scripts/test-editor.mjs "<Chromium>" plugin/dist/preview.cjs projects` замените последний аргумент на `layers` для проверки переноса и копирования или `layout` для компоновки и изображений. Все три создают новый пример Nexus во временной папке. `projects` дополнительно открывает экспортированный HTML с отключённой сетью и проверяет работу кнопки.
 
 ## 12. Acceptance tests (обязательные для объявления MVP готовым)
 

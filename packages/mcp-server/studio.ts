@@ -3,12 +3,20 @@ import { registerAppTool } from "@modelcontextprotocol/ext-apps/server";
 import { z } from "zod";
 import { dirname, join } from "node:path";
 import { randomUUID } from "node:crypto";
-import { mkdir, lstat, realpath, writeFile, rm } from "node:fs/promises";
-import { identifier, revision, type Layout } from "../contracts";
+import { brief, identifier, revision, type Layout } from "../contracts";
 import { source, type Previews } from "../preview-runtime/compiler";
 import { digest, remapLinks } from "../preview-runtime/markup";
 import { save, atomic } from "./editor";
 import type { Store } from "./storage";
+import {
+  copyBoards,
+  filePath,
+  publishSets,
+  readSet,
+  rightOf,
+  selectedScope,
+} from "./design-sets";
+import { directions, generateVariants, isVariantStyle } from "./variants";
 
 const common = {
   projectId: identifier.default("nexus"),
@@ -24,8 +32,6 @@ const reply = (data: Record<string, unknown>) => ({
 const name = /^--[a-zA-Z][\w-]{0,62}$/;
 const value =
   /^(?:#[\da-fA-F]{6}|-?\d{1,4}(?:\.\d{1,3})?(?:px|rem|em|%|s|ms)?)$/;
-const scope = (path: string) =>
-  path.match(/^src\/sets\/[^/]+\//)?.[0] ?? "src/";
 export function tokens(css: string) {
   const result = new Map<string, { value: string; start: number }>();
   const masked = css.replace(/\/\*[\s\S]*?\*\//g, (s) => " ".repeat(s.length));
@@ -43,15 +49,6 @@ export function tokens(css: string) {
   }
   return result;
 }
-async function ensure(path: string) {
-  await mkdir(path).catch((e) => {
-    if (e.code !== "EEXIST") throw e;
-  });
-  if ((await lstat(path)).isSymbolicLink() || (await realpath(path)) !== path)
-    throw Error("INVALID_PATH");
-}
-const filePath =
-  /^(?:[A-Za-z0-9_-]{1,60}\/){0,6}[A-Za-z0-9_-]{1,60}\.(?:tsx?|css)$/;
 export function registerStudio(
   server: McpServer,
   store: (id: string) => Store,
@@ -89,6 +86,7 @@ export function registerStudio(
       );
       const deps = previews.dependencies(root, b.entry);
       const path =
+        [...deps.keys()].find(isVariantStyle) ??
         [...deps.keys()].find((p) => p.endsWith("/tokens.css")) ??
         [...deps.keys()].find((p) => p.endsWith(".css"));
       if (!path) throw Error("Нет подключённого CSS");
@@ -135,6 +133,28 @@ export function registerStudio(
   );
   registerAppTool(
     server,
+    "canvas_generate_variants",
+    {
+      _meta: meta,
+      annotations: {
+        readOnlyHint: false,
+        destructiveHint: false,
+        openWorldHint: false,
+        idempotentHint: true,
+      },
+      description:
+        "Generate independent, styled copies of a local TSX set including all pages, sizes and literal data-design-link targets within the set. Count includes the original (1–4, defaults to brief.variants). Optional directions prioritize editorial (serif split), signal (compact grid) or gallery (spacious centered), with custom names and #RRGGBB accents. Keeps existing concepts. Returns newly created boards and variant mappings, total count and revision.",
+      inputSchema: z.strictObject({
+        ...common,
+        artboardId: identifier,
+        count: brief.shape.variants.optional(),
+        directions: directions.optional(),
+      }),
+    },
+    async (a) => reply(await generateVariants(store(a.projectId), previews, a)),
+  );
+  registerAppTool(
+    server,
     "canvas_add_set",
     {
       _meta: meta,
@@ -165,10 +185,7 @@ export function registerStudio(
         prefix = "src/sets/" + id + "/";
       const files = new Map<string, string>(),
         boards: Layout["boards"] = [];
-      const right = Math.max(
-        0,
-        ...data.layout.boards.map((b) => b.x + b.w + 120),
-      );
+      const right = rightOf(data.layout.boards);
       if (a.files) {
         const seen = new Set<string>();
         for (const f of a.files) {
@@ -211,91 +228,25 @@ export function registerStudio(
           });
         }
       } else {
-        const ref = data.layout.boards.find((b) => b.id === a.artboardId);
-        if (!ref?.entry) throw Error("NOT_FOUND");
-        const prev = scope(ref.entry),
-          set = data.layout.boards.filter(
-            (b) => b.entry && scope(b.entry) === prev,
+        const base = await readSet(
+          previews,
+          root,
+          data,
+          selectedScope(data, a.artboardId!),
+        );
+        const copy = copyBoards(base, id, right);
+        boards.push(...copy.boards);
+        for (const [key, code] of base.files)
+          files.set(
+            key,
+            key.endsWith(".tsx")
+              ? remapLinks(base.prefix + key, code, copy.ids)
+              : code,
           );
-        const ids = new Map(set.map((b, i) => [b.id, id + "-" + i]));
-        const left = Math.min(...set.map((b) => b.x));
-        await previews.state(root, data);
-        for (const b of set) {
-          boards.push({
-            ...b,
-            id: ids.get(b.id)!,
-            name: ((b.name ?? b.id) + " · " + id.slice(-4)).slice(0, 64),
-            entry: prefix + b.entry!.slice(prev.length),
-            x: right + b.x - left,
-          });
-          for (const [path, sum] of previews.dependencies(root, b.entry!)) {
-            const key = path.slice(prev.length);
-            if (files.has(key)) continue;
-            const code = await source(root, path);
-            if (
-              digest(code) !== sum ||
-              !path.startsWith(prev) ||
-              !filePath.test(key)
-            )
-              throw Error("STALE_SELECTION");
-            files.set(
-              key,
-              path.endsWith(".tsx") ? remapLinks(path, code, ids) : code,
-            );
-          }
-        }
       }
-      if (!boards.length)
-        throw Error(
-          "Нужен src/App.tsx или src/pages/Name.tsx с default export",
-        );
-      if (boards.length + data.layout.boards.length > 40)
-        throw Error("Не более 40 рамок");
-      if (
-        [...files.values()].some((t) => Buffer.byteLength(t) > 440000) ||
-        [...files.values()].reduce((n, t) => n + Buffer.byteLength(t), 0) >
-          3000000
-      )
-        throw Error("SOURCE_TOO_LARGE");
-      const layout = {
-        ...data.layout,
-        boards: [...data.layout.boards, ...boards],
-      };
-      const dir = join(root, prefix.slice(0, -1));
-      let created = false;
-      try {
-        const state = await s.update(
-          a.expectedRevision,
-          { layout },
-          false,
-          async (current) => {
-            await ensure(join(root, "src"));
-            await ensure(join(root, "src", "sets"));
-            await mkdir(dir);
-            created = true;
-            for (const [file, text] of files) {
-              const path = join(dir, file);
-              await mkdir(dirname(path), { recursive: true });
-              await writeFile(path, text, { flag: "wx" });
-            }
-            const built = await previews.state(root, {
-              ...current,
-              layout: { ...layout, boards },
-            });
-            const broken = built.previews.find((p) => p.error);
-            if (broken) throw Error(broken.error);
-          },
-        );
-        return reply({ revision: state.revision, boards });
-      } catch (e) {
-        if (
-          created &&
-          dirname(dir) === join(root, "src", "sets") &&
-          (await realpath(dir)) === dir
-        )
-          await rm(dir, { recursive: true, force: true });
-        throw e;
-      }
+      return reply(
+        await publishSets(s, previews, root, data, [{ prefix, files, boards }]),
+      );
     },
   );
 }

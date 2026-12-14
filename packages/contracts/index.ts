@@ -78,14 +78,21 @@ export const startLayout: Layout = {
   ],
   camera: null,
 };
+export const projectName = z.string().trim().min(1).max(64);
 export const project = z.strictObject({
   schemaVersion: z.literal(1),
   id: identifier,
+  name: projectName.optional(),
   revision,
   brief,
   layout: layout.default(startLayout),
 });
 export type Project = z.infer<typeof project>;
+export type ProjectSummary = Pick<Project, "id" | "brief" | "revision"> & {
+  name: string;
+  boardCount: number;
+  boards: Layout["boards"];
+};
 export const initial: Project = {
   schemaVersion: 1,
   id: "nexus",

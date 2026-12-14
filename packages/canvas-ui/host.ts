@@ -22,11 +22,19 @@ async function main() {
   const html = await request("/ui", {});
   const bridge = new AppBridge(
     null,
-    { name: "Codex Browser", version: "0.5.4" },
+    { name: "Codex Browser", version: "0.6.0" },
     { serverTools: {} },
   );
   bridge.oncalltool = async ({ name, arguments: args }) => {
-    return request("/call", { name, arguments: args ?? {} });
+    const result = await request("/call", { name, arguments: args ?? {} });
+    const id = result.structuredContent?.id;
+    if (
+      name === "canvas_open" &&
+      typeof id === "string" &&
+      /^[a-z][a-z0-9-]{0,39}$/.test(id)
+    )
+      history.replaceState(null, "", "#" + id);
+    return result;
   };
   bridge.oninitialized = async () => {
     const args = { projectId: location.hash.slice(1) || "nexus" };

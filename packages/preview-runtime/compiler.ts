@@ -1,17 +1,16 @@
 import { lstat, realpath, readFile } from "node:fs/promises";
 import { join, posix } from "node:path";
-import { createHash } from "node:crypto";
 import type { build as esbuild } from "esbuild";
 import type { Project } from "../contracts";
+import { digest, instrument } from "./markup";
 
-const hash = (value: string) =>
-  createHash("sha256").update(value).digest("hex").slice(0, 20);
 type Result = { revision: string; js: string; css: string };
 type Cache = { files: Map<string, string>; output?: Result; error?: string };
-import { instrument } from "./markup";
+
 export async function source(root: string, file: string) {
   if (!/^src\/(?:[A-Za-z0-9_-]+\/)*[A-Za-z0-9_-]+\.(?:tsx?|css)$/.test(file))
     throw Error("INVALID_PATH");
+  const target = join(root, file);
   let path = root;
   for (const part of file.split("/")) {
     path = join(path, part);
@@ -19,48 +18,62 @@ export async function source(root: string, file: string) {
     if (info.isSymbolicLink() || (await realpath(path)) !== path)
       throw Error("INVALID_PATH");
     if (
-      path === join(root, file) &&
+      path === target &&
       (!info.isFile() || info.nlink !== 1 || info.size > 440000)
     )
       throw Error("INVALID_FILE");
   }
   return readFile(path, "utf8");
 }
+
+// Only share work inside one state request. Every poll revalidates the entire
+// path and hashes the contents, even when the size and mtime are unchanged.
+function sources(root: string) {
+  async function read(path: string) {
+    const contents = await source(root, path).catch(() => undefined);
+    if (contents === undefined) return;
+    let code: string | undefined;
+    return {
+      checksum: digest(contents),
+      code: () => (code ??= instrument(path, contents)),
+    };
+  }
+  const reads = new Map<string, ReturnType<typeof read>>();
+  return (path: string) => {
+    if (!reads.has(path)) reads.set(path, read(path));
+    return reads.get(path)!;
+  };
+}
+
 export class Previews {
   private cache = new Map<string, Cache>();
+  private pending = new Map<string, Promise<void>>();
   constructor(private build: typeof esbuild) {}
   private async compile(
-    root: string,
     entry: string,
+    prev: Cache | undefined,
     force: boolean,
-    reads: Map<string, Promise<string>>,
+    read: ReturnType<typeof sources>,
   ) {
-    const key = join(root, entry),
-      prev = this.cache.get(key);
-    const files = new Map<string, string>();
-    async function load(path: string) {
-      if (files.size >= 48) throw Error("Too many files");
-      try {
-        if (!reads.has(path)) reads.set(path, source(root, path));
-        const contents = await reads.get(path)!;
-        files.set(path, hash(contents));
-        return contents;
-      } catch {
-        files.set(path, "missing");
-        throw Error("Missing or forbidden file " + path);
-      }
-    }
-    if (prev && !force) {
+    if (prev?.files.size && !force) {
       let changed = false;
-      for (const [path, digest] of prev.files) {
-        await load(path).catch(() => {});
-        if (files.get(path) !== digest) {
+      for (const [path, checksum] of prev.files) {
+        if (((await read(path))?.checksum ?? "missing") !== checksum) {
           changed = true;
           break;
         }
       }
       if (!changed) return prev;
-      files.clear();
+    }
+    const files = new Map<string, string>();
+    async function load(path: string) {
+      if (files.size >= 48 && !files.has(path)) throw Error("Too many files");
+      // Reserve the dependency before other concurrent esbuild callbacks run.
+      files.set(path, "missing");
+      const file = await read(path);
+      if (!file) throw Error("Missing or forbidden file " + path);
+      files.set(path, file.checksum);
+      return file.code();
     }
     const next: Cache = { files, output: prev?.output };
     try {
@@ -102,7 +115,7 @@ export class Previews {
               api.onLoad(
                 { filter: /.*/, namespace: "local" },
                 async ({ path }) => ({
-                  contents: instrument(path, await load(path)),
+                  contents: await load(path),
                   loader: path.endsWith(".css")
                     ? "css"
                     : path.endsWith(".ts")
@@ -121,26 +134,51 @@ export class Previews {
       if (!js || js.length + css.length > 512000)
         throw Error("Invalid preview size");
       next.output = {
-        revision: hash(js + "\0" + css + JSON.stringify([...files].sort())),
+        revision: digest(js + "\0" + css + JSON.stringify([...files].sort())),
         js,
         css,
       };
     } catch (e) {
       next.error = "BUILD_FAILED " + String(e).slice(0, 350);
     }
-    if (this.cache.size >= 64 && !prev)
-      this.cache.delete(this.cache.keys().next().value!);
-    this.cache.set(key, next);
     return next;
   }
   async state(root: string, project: Project, force = false) {
+    // A slower poll must not replace the result of a later edit. Queue only
+    // requests for the same project, never reuse their dependency snapshots.
+    const previous = this.pending.get(root) ?? Promise.resolve();
+    const result = previous.then(() => this.snapshot(root, project, force));
+    const done = result.then(() => {}, () => {});
+    this.pending.set(root, done);
+    try {
+      return await result;
+    } finally {
+      if (this.pending.get(root) === done) this.pending.delete(root);
+    }
+  }
+  private async snapshot(root: string, project: Project, force: boolean) {
     const pages = new Map<string, Cache>();
-    const reads = new Map<string, Promise<string>>();
+    const read = sources(root);
+    const entries = new Set<string>();
+    for (const b of project.layout.boards) if (b.entry) entries.add(b.entry);
+    const queue = entries.values();
+    const worker = async () => {
+      for (const entry of queue) {
+        const prev = this.cache.get(join(root, entry));
+        pages.set(entry, await this.compile(entry, prev, force, read));
+      }
+    };
+    await Promise.all(Array.from({ length: Math.min(4, entries.size) }, worker));
+    // Keep all active entries together, including hits near the eviction limit.
+    for (const [entry, item] of pages) {
+      const key = join(root, entry);
+      this.cache.delete(key);
+      this.cache.set(key, item);
+    }
+    while (this.cache.size > 64) this.cache.delete(this.cache.keys().next().value!);
     const previews = [];
     for (const b of project.layout.boards) {
       if (!b.entry) continue;
-      if (!pages.has(b.entry))
-        pages.set(b.entry, await this.compile(root, b.entry, force, reads));
       const item = pages.get(b.entry)!;
       previews.push({
         id: b.id,

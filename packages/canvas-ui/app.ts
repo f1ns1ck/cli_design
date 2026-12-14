@@ -4,8 +4,9 @@ import type { Layout } from "../contracts";
 import { App } from "@modelcontextprotocol/ext-apps";
 import type { Project } from "../contracts";
 import { fixture } from "../preview-runtime/fixtures";
+import { installGallery } from "./gallery";
 
-const app = new App({ name: "AI Design Canvas", version: "0.5.4" });
+const app = new App({ name: "AI Design Canvas", version: "0.6.0" });
 const el = <T extends HTMLElement = HTMLElement>(id: string) =>
   document.getElementById(id) as T;
 const world = el("world"),
@@ -61,6 +62,9 @@ let pending: Layout | undefined,
   timer: number | undefined,
   writing = false;
 function schedule(layout: Layout) {
+  el("empty-project").hidden = !!(
+    layout.boards.length || layout.annotations?.length
+  );
   pending = layout;
   window.clearTimeout(timer);
   timer = window.setTimeout(() => flush(), 320);
@@ -141,8 +145,26 @@ async function flush(strict = false) {
     if (pending) schedule(pending);
   }
 }
+let session = 0;
 function show(data: Project) {
-  el("project").textContent = " / " + data.id;
+  if (current && current.id !== data.id) {
+    session++;
+    canvas.cancelInteractions();
+    canvas.load({ boards: [], camera: null });
+    ready.clear();
+    frames.clear();
+    el("isolation").textContent = "";
+    el("diagnostics").hidden = true;
+  }
+  el("project").textContent = data.name ?? data.id;
+  el("gallery-open").title = "Проекты · " + (data.name ?? data.id);
+  const empty = el("empty-project");
+  empty.hidden = !!(
+    data.layout.boards.length || data.layout.annotations?.length
+  );
+  empty.querySelector("b")!.textContent = data.name ?? data.id;
+  empty.querySelector("p")!.textContent =
+    `В чате Codex напишите «Создай страницы проекта ${data.id} по сохранённому брифу» или импортируйте папку src.`;
   current = data;
   dirty = false;
   if (!pending && !writing && !canvas.busy()) canvas.load(data.layout);
@@ -151,7 +173,7 @@ function show(data: Project) {
   style.value = data.brief.style;
   theme.value = data.brief.theme;
   variants.value = String(data.brief.variants);
-  document.querySelector("summary span")!.textContent =
+  document.querySelector("#options summary span")!.textContent =
     style.selectedOptions[0].text +
     " · " +
     theme.selectedOptions[0].text +
@@ -166,8 +188,33 @@ function show(data: Project) {
   send.disabled = data.revision === 0;
 }
 app.ontoolresult = (result) => {
-  if (result.structuredContent) show(result.structuredContent as Project);
+  if (!result.structuredContent || !result.structuredContent.layout) {
+    status.textContent = "Не удалось открыть проект. Выберите его в галерее.";
+    return;
+  }
+  if (dirty || writing || pending || canvas.busy()) {
+    status.textContent =
+      "Завершите текущую правку и откройте проект через галерею.";
+    return;
+  }
+  show(result.structuredContent as Project);
 };
+el("empty-brief").onclick = () => el("menu").click();
+el("empty-import").onclick = () => el("studio-open").click();
+el("empty-project").onpointerdown = (e) => e.stopPropagation();
+installGallery(
+  () => current,
+  call,
+  async () => {
+    if (dirty) throw Error("Сначала сохраните бриф");
+    if (writing || ping.disabled || canvas.busy())
+      throw Error("Дождитесь сохранения холста");
+    await flush(true);
+    el("options").hidden = true;
+    el("menu").setAttribute("aria-expanded", "false");
+  },
+  show,
+);
 for (const input of [promptField, style, theme, variants])
   input.oninput = () => {
     dirty = true;
@@ -177,7 +224,10 @@ for (const input of [promptField, style, theme, variants])
 async function call(name: string, args: Record<string, unknown> = {}) {
   const response = await app.callServerTool({
     name,
-    arguments: { projectId: current?.id ?? "nexus", ...args },
+    arguments:
+      name === "canvas_list_projects"
+        ? {}
+        : { projectId: current?.id ?? "nexus", ...args },
   });
   if (response.isError || !response.structuredContent) {
     const first = response.content[0];
@@ -253,8 +303,21 @@ send.onclick = () =>
 type State = Project & {
   previews: { id: string; revision?: string; error?: string }[];
 };
-const runtime = "__CANVAS_RUNTIME__";
+let runtime: Promise<string> | undefined;
+function loadRuntime() {
+  if (!runtime) {
+    const bytes = Uint8Array.from(atob("__CANVAS_RUNTIME__"), (char) =>
+      char.charCodeAt(0),
+    );
+    runtime = new Response(
+      new Blob([bytes]).stream().pipeThrough(new DecompressionStream("gzip")),
+    ).text();
+  }
+  return runtime;
+}
 async function render(data: State) {
+  const ticket = session;
+  if (data.id !== current?.id) return;
   const errors = el("diagnostics");
   errors.textContent = data.previews
     .filter((p) => p.error)
@@ -283,10 +346,13 @@ async function render(data: State) {
       assets.set(
         p.revision,
         (await call("canvas_get_preview", {
+          projectId: data.id,
           artboardId: p.id,
           revision: p.revision,
         })) as unknown as { js: string; css: string },
       );
+    const code = await loadRuntime();
+    if (ticket !== session || !frame.isConnected) return;
     const { js, css } = assets.get(p.revision)!;
     const nonce = crypto.randomUUID();
     ready.delete(frame);
@@ -300,7 +366,7 @@ async function render(data: State) {
       "');try{void parent.document}catch{if(typeof process==='undefined'&&typeof require==='undefined')parent.postMessage({kind:'fixture-ready',nonce:'" +
       nonce +
       "'},'*')}";
-    frame.srcdoc = previewDocument(runtime, js, css, bg, check);
+    frame.srcdoc = previewDocument(code, js, css, bg, check);
   }
   el("isolation").textContent =
     ready.size + " / " + frames.size + " изолировано";
@@ -310,6 +376,7 @@ async function poll() {
   try {
     if (
       !document.hidden &&
+      !el<HTMLDialogElement>("gallery").open &&
       !ping.disabled &&
       !pending &&
       !writing &&
@@ -319,6 +386,7 @@ async function poll() {
       const data = (await call("canvas_get_state")) as unknown as State;
       if (
         (!dirty || data.revision === current.revision) &&
+        !el<HTMLDialogElement>("gallery").open &&
         !ping.disabled &&
         !pending &&
         !writing &&

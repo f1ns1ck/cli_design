@@ -18,6 +18,7 @@ import { identifier, revision, project, type Project } from "../contracts";
 import { Previews, source } from "../preview-runtime/compiler";
 import { locate, change, digest, styles } from "../preview-runtime/markup";
 import type { Store } from "./storage";
+import { registerComments } from "./comments";
 
 const hash = z.string().regex(/^[a-f0-9]{20}$/);
 const selection = z.strictObject({
@@ -106,6 +107,12 @@ export async function save(
     await rm(join(path, n), { force: true });
   return id;
 }
+const editorData = {
+  selection: z.union([selection, group, canvasIds]),
+  resolveIds,
+};
+export type EditorData = typeof editorData;
+
 export function registerEditor(
   server: McpServer,
   storeFor: (id: string) => Store,
@@ -144,6 +151,10 @@ export function registerEditor(
     for (const item of items) nodes.push(await inspect(s, item));
     return nodes;
   }
+  registerComments(server, storeFor, previews, editorData, async (s, value) => {
+    if ("elements" in value) await many(s, value.elements);
+    else await inspect(s, value);
+  });
   for (const persist of [false, true]) {
     registerAppTool(
       server,
@@ -155,7 +166,7 @@ export function registerEditor(
         _meta: appOnly,
         inputSchema: z.strictObject({
           projectId,
-          selection: z.union([selection, group, canvasIds]),
+          selection: editorData.selection,
         }),
       },
       async (a) => {
@@ -269,7 +280,7 @@ export function registerEditor(
     {
       _meta: { ui: { visibility: ["model", "app"] } },
       description:
-        "Apply a typed TSX edit to a confirmed selection. Shared templates change all instances.",
+        "Apply a typed TSX edit to a confirmed selection. Shared templates change all instances. Use targetKey from the same preview and TSX scope for moves (before, after, inside) or copying the selected subtree (paste into container, pasteAfter beside layer).",
       inputSchema: z.strictObject({
         projectId,
         selection,
@@ -280,6 +291,7 @@ export function registerEditor(
     async (a) => {
       const s = storeFor(a.projectId);
       let undo = "";
+      let pasted: { key: string; previewRevision: string } | undefined;
       const data = await s.update(
         a.expectedRevision,
         {},
@@ -287,7 +299,12 @@ export function registerEditor(
         async (current) => {
           const found = await inspect(s, a.selection);
           const { root, path, code } = found;
-          const next = found.apply(a.change);
+          if (a.change.targetKey && a.selection.instance)
+            throw Error("Выберите слой вне повторяющегося шаблона");
+          let pastedKey: string | undefined;
+          const next = found.apply(a.change, (key) => {
+            pastedKey = key;
+          });
           if (Buffer.byteLength(next) > 440000) throw Error("SOURCE_TOO_LARGE");
           undo = await save(root, current, { [path]: code });
           if ((await source(root, path)) !== code)
@@ -299,6 +316,8 @@ export function registerEditor(
               (p) => p.id === a.selection.artboardId,
             );
             if (!p || p.error) throw Error(p?.error || "BUILD_FAILED");
+            if (pastedKey && p.revision)
+              pasted = { key: pastedKey, previewRevision: p.revision };
           } catch (e) {
             if ((await source(root, path)) === next)
               await atomic(join(root, path), code);
@@ -306,7 +325,7 @@ export function registerEditor(
           }
         },
       );
-      return result({ revision: data.revision, undo });
+      return result({ revision: data.revision, undo, ...(pasted && { pasted }) });
     },
   );
   registerAppTool(

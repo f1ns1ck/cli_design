@@ -1,6 +1,11 @@
 import ts from "typescript";
 import { createHash, randomUUID } from "node:crypto";
 import { z } from "zod";
+import {
+  autoTrack, basis, directions, distribution, flow, imageFits, itemAlignment,
+  placement, trackList, wrapping,
+} from "./layout-values";
+import { isContainer } from "./containers";
 
 export const digest = (v: string) =>
   createHash("sha256").update(v).digest("hex").slice(0, 20);
@@ -30,6 +35,11 @@ export const styles = z
     minHeight: px,
     minWidth: px,
     flexGrow: z.number().min(0).max(100),
+    flexShrink: z.number().min(0).max(100),
+    flexBasis: z.union([px, z.string().regex(basis)]),
+    alignSelf: z.enum(["auto", ...itemAlignment]),
+    justifySelf: z.enum(["auto", ...itemAlignment]),
+    order: z.number().int().min(-999).max(999),
     position: z.enum(["static", "relative", "absolute", "sticky", "fixed"]),
     visibility: z.enum(["visible", "hidden"]),
     overflow: z.enum(["visible", "hidden", "auto", "scroll", "clip"]),
@@ -44,6 +54,8 @@ export const styles = z
     padding: px,
     margin: offset,
     gap: px,
+    rowGap: px,
+    columnGap: px,
     borderRadius: px,
     borderWidth: px,
     borderColor: color,
@@ -55,23 +67,28 @@ export const styles = z
       "flex",
       "grid",
       "inline-flex",
+      "inline-grid",
       "inline",
     ]),
-    flexDirection: z.enum(["row", "column"]),
-    justifyContent: z.enum([
-      "flex-start",
-      "center",
-      "flex-end",
-      "space-between",
-    ]),
-    alignItems: z.enum(["stretch", "center", "flex-start", "flex-end"]),
-    gridTemplateColumns: z.string().regex(/^repeat\(([1-9]|1[0-2]), 1fr\)$/),
+    flexDirection: z.enum(directions),
+    flexWrap: z.enum(wrapping),
+    justifyContent: z.enum(distribution),
+    alignContent: z.enum(distribution),
+    alignItems: z.enum(itemAlignment),
+    justifyItems: z.enum(itemAlignment),
+    gridTemplateColumns: z.union([z.literal("none"), z.string().regex(trackList)]),
+    gridTemplateRows: z.union([z.literal("none"), z.string().regex(trackList)]),
+    gridAutoRows: z.union([px, z.string().regex(autoTrack)]),
+    gridAutoColumns: z.union([px, z.string().regex(autoTrack)]),
+    gridAutoFlow: z.enum(flow),
+    gridColumn: z.string().regex(placement),
+    gridRow: z.string().regex(placement),
     boxShadow: z.enum([
       "none",
       "0 4px 16px #00000026",
       "0 12px 40px #00000040",
     ]),
-    objectFit: z.enum(["cover", "contain", "fill", "none"]),
+    objectFit: z.enum(imageFits),
     objectPosition: z.string().regex(/^(100|[0-9]{1,2})% (100|[0-9]{1,2})%$/),
     translate: z.string().regex(/^-?\d{1,4}px -?\d{1,4}px$/),
   })
@@ -83,6 +100,9 @@ export const change = z.strictObject({
       "duplicate",
       "before",
       "after",
+      "inside",
+      "paste",
+      "pasteAfter",
       "delete",
       "insertPhoto",
       "insertText",
@@ -110,8 +130,14 @@ export const change = z.strictObject({
     .max(160000)
     .regex(/^data:image\/(?:jpeg|png|webp);base64,[A-Za-z0-9+/]+={0,2}$/)
     .optional(),
-});
+}).refine((p) => {
+  if (!["before", "after", "inside", "paste", "pasteAfter"].includes(p.action))
+    return p.targetKey === undefined;
+  return !!p.targetKey &&
+    Object.keys(p).every((k) => k === "action" || k === "targetKey");
+}, "Укажите только действие и ключ целевого слоя");
 type Opening = ts.JsxOpeningElement | ts.JsxSelfClosingElement;
+const uid = () => "dc-" + randomUUID().slice(0, 12);
 function attr(n: Opening, key: string) {
   return n.attributes.properties.find(
     (a): a is ts.JsxAttribute =>
@@ -120,6 +146,71 @@ function attr(n: Opening, key: string) {
 }
 function literal(n: ts.Node | undefined) {
   return n && ts.isStringLiteral(n) ? n.text : undefined;
+}
+function scope(n: ts.Node): ts.Node {
+  while (
+    !ts.isSourceFile(n) && !ts.isFunctionLike(n) &&
+    !ts.isBlock(n) && !ts.isClassLike(n) &&
+    !ts.isForOfStatement(n) && !ts.isForInStatement(n) && !ts.isForStatement(n)
+  )
+    n = n.parent;
+  return n;
+}
+function cloneElement(el: ts.JsxElement | ts.JsxSelfClosingElement) {
+  const start = el.getStart();
+  const text = el.getText();
+  const rootId = uid();
+  const edits: { a: number; b: number; value: string }[] = [];
+  function visit(n: ts.Node) {
+    if (ts.isJsxAttribute(n) && n.name.getText() === "data-design-id") return;
+    if (ts.isJsxOpeningElement(n) || ts.isJsxSelfClosingElement(n)) {
+      const id = attr(n, "data-design-id");
+      if (id || /^[a-z]/.test(n.tagName.getText())) {
+        const value = n.getStart() === start ? rootId : uid();
+        edits.push({
+          a: (id?.getStart() ?? n.tagName.end) - start,
+          b: (id?.end ?? n.tagName.end) - start,
+          value: (id ? "" : " ") + 'data-design-id="' + value + '"',
+        });
+      }
+    }
+    ts.forEachChild(n, visit);
+  }
+  visit(el);
+  let copy = "",
+    cursor = 0;
+  for (const { a, b, value } of edits.sort((a, b) => a.a - b.a)) {
+    copy += text.slice(cursor, a) + value;
+    cursor = b;
+  }
+  return { copy: copy + text.slice(cursor), rootId };
+}
+const restrictedChildren = new Map([
+  ["table", /^(caption|colgroup|thead|tbody|tfoot|tr)$/],
+  ["thead", /^tr$/], ["tbody", /^tr$/], ["tfoot", /^tr$/],
+  ["tr", /^(td|th)$/], ["colgroup", /^col$/],
+  ["select", /^(option|optgroup|hr)$/], ["optgroup", /^option$/],
+]);
+function checkParent(parent: ts.Node, tag: string) {
+  while (ts.isJsxFragment(parent)) parent = parent.parent;
+  const open = ts.isJsxElement(parent) ? parent.openingElement : parent;
+  if (!ts.isJsxOpeningElement(open) && !ts.isJsxSelfClosingElement(open)) return;
+  const name = open.tagName.getText();
+  if (attr(open, "dangerouslySetInnerHTML") || attr(open, "children"))
+    throw Error("Содержимое контейнера задано атрибутом. Выберите другой слой");
+  const allowed = restrictedChildren.get(name);
+  if (
+    (allowed && !allowed.test(tag)) ||
+    (!allowed && /^(caption|colgroup|thead|tbody|tfoot|tr|td|th|col|optgroup)$/.test(tag)) ||
+    (/^(ul|ol|menu)$/.test(name) && tag !== "li") ||
+    (tag === "li" && !/^(ul|ol|menu)$/.test(name)) ||
+    /^(textarea|title|script|style|option|svg)$/.test(name) ||
+    (/^(p|h[1-6]|span|button|strong|em|small)$/.test(name) &&
+      (isContainer(tag) || /^(p|h[1-6]|table|pre|hr|dl)$/.test(tag))) ||
+    (/^(button|a)$/.test(name) && /^(button|a|input|select)$/.test(tag)) ||
+    (name === "form" && tag === "form")
+  )
+    throw Error(`Нельзя вложить <${tag}> в <${name}>. Выберите другой контейнер`);
 }
 function parse(path: string, code: string) {
   const file = ts.createSourceFile(
@@ -185,15 +276,16 @@ function textNode(el: ts.JsxElement, visible: string) {
 }
 export function locate(
   path: string,
-  code: string,
+  original: string,
   key: string,
   visible: string,
 ) {
-  const nodes = parse(path, code),
+  const nodes = parse(path, original),
     open = nodes.get(key)!;
   if (!open) return;
   const el = ts.isJsxOpeningElement(open) ? open.parent : open;
   const txt = ts.isJsxElement(el) ? textNode(el, visible) : undefined;
+  const alt = attr(open, "alt")?.initializer;
   const tag = open.tagName.getText();
   const hint = {
     path,
@@ -205,15 +297,15 @@ export function locate(
     text: txt?.text.trim(),
     href: literal(attr(open, "href")?.initializer),
     link: literal(attr(open, "data-design-link")?.initializer),
-    alt: literal(attr(open, "alt")?.initializer),
+    alt: literal(alt && ts.isJsxExpression(alt) ? alt.expression : alt),
   };
-  function apply(p: z.infer<typeof change>) {
+  function apply(p: z.infer<typeof change>, pasted?: (key: string) => void) {
+    let code = original;
     const start = el.getStart(),
       end = el.end;
     const edits: { a: number; b: number; value: string }[] = [];
     const replace = (n: ts.Node, value: string) =>
       edits.push({ a: n.getStart(), b: n.end, value });
-    const uid = () => "dc-" + randomUUID().slice(0, 12);
     const json = JSON.stringify;
     const attribute = (name: string, value: string) => {
       const a = attr(open, name);
@@ -239,59 +331,67 @@ export function locate(
       if (!type || !p.image.startsWith("data:image/" + type + ";"))
         throw Error("INVALID_IMAGE");
     }
-    if (p.action === "before" || p.action === "after") {
+    const copying = p.action === "paste" || p.action === "pasteAfter";
+    if (
+      copying || p.action === "before" ||
+      p.action === "after" || p.action === "inside"
+    ) {
       const dest = nodes.get(p.targetKey ?? "");
-      if (!dest || dest === open)
-        throw Error("Выберите другой слой в этом файле");
+      if (!dest)
+        throw Error("Целевой слой не найден. Выберите слой в том же TSX-файле");
       const other = ts.isJsxOpeningElement(dest) ? dest.parent : dest;
+      const inside = p.action === "inside" || p.action === "paste";
+      if (dest === open && p.action !== "pasteAfter")
+        throw Error("Нельзя поместить слой в самого себя");
+      if (other.getStart() > start && other.end <= end)
+        throw Error("Нельзя поместить слой в его потомка");
+      if (!copying && !ts.isJsxElement(el.parent) && !ts.isJsxFragment(el.parent))
+        throw Error("Перемещать можно только прямые дочерние элементы JSX");
+      if (scope(el) !== scope(other))
+        throw Error("Выберите слой в том же компоненте и области видимости");
       if (
-        other.parent !== el.parent ||
-        (!ts.isJsxElement(el.parent) && !ts.isJsxFragment(el.parent))
+        !inside && !ts.isJsxElement(other.parent) && !ts.isJsxFragment(other.parent)
       )
-        throw Error("Перемещение доступно внутри одного JSX-контейнера");
-      const at = p.action === "before" ? other.getStart() : other.end;
-      const piece = code.slice(start, end);
-      return at < start
-        ? code.slice(0, at) + piece + code.slice(at, start) + code.slice(end)
-        : code.slice(0, start) + code.slice(end, at) + piece + code.slice(at);
+        throw Error("Выберите соседний слой внутри JSX-контейнера");
+      const destTag = dest.tagName.getText();
+      if (inside && !isContainer(destTag))
+        throw Error("Для вставки внутрь выберите контейнер, например <div> или <section>");
+      const parent = inside ? other : other.parent;
+      if (parent !== el.parent) checkParent(parent, tag);
+      let piece = code.slice(start, end);
+      if (copying) {
+        const { copy, rootId } = cloneElement(el);
+        piece = copy;
+        pasted?.(digest(path + "#" + rootId));
+      }
+      if (inside && ts.isJsxSelfClosingElement(other)) {
+        const slash = code.lastIndexOf("/", other.end - 1);
+        edits.push({
+          a: slash, b: other.end, value: ">" + piece + "</" + destTag + ">",
+        });
+      } else {
+        const at = inside && ts.isJsxElement(other)
+          ? other.closingElement.getStart()
+          : p.action === "before" ? other.getStart() : other.end;
+        edits.push({ a: at, b: at, value: piece });
+      }
+      if (!copying) edits.push({ a: start, b: end, value: "" });
+      // Work backwards in original coordinates. At equal offsets remove first.
+      for (const e of edits.sort((a, b) => b.a - a.a || b.b - a.b))
+        code = code.slice(0, e.a) + e.value + code.slice(e.b);
+      return code;
     }
     if (p.action === "delete" || p.action === "duplicate") {
       if (!ts.isJsxElement(el.parent) && !ts.isJsxFragment(el.parent))
         throw Error("Выберите вложенный элемент в обычном JSX");
       if (p.action === "delete") return code.slice(0, start) + code.slice(end);
-      let copy = code.slice(start, end);
-      for (const n of [...nodes.values()].reverse())
-        if (n.getStart() >= start && n.end <= end) {
-          const id = attr(n, "data-design-id");
-          if (id)
-            copy =
-              copy.slice(0, id.getStart() - start) +
-              'data-design-id="' +
-              uid() +
-              '"' +
-              copy.slice(id.end - start);
-        }
+      const { copy } = cloneElement(el);
       return code.slice(0, end) + "\n" + copy + code.slice(end);
     }
     if (p.action.startsWith("insert")) {
-      if (
-        !ts.isJsxElement(el) ||
-        ![
-          "section",
-          "div",
-          "header",
-          "main",
-          "footer",
-          "article",
-          "aside",
-          "nav",
-          "figure",
-          "form",
-        ].includes(tag)
-      )
-        throw Error("Выберите контейнер");
-      const at = el.closingElement.getStart(),
-        id = ' data-design-id="' + uid() + '"';
+      if (!isContainer(tag)) throw Error("Выберите контейнер");
+      checkParent(el, p.action === "insertPhoto" ? "img" : p.action === "insertText" ? "p" : "button");
+      const id = ' data-design-id="' + uid() + '"';
       if (p.action === "insertPhoto" && !p.image) throw Error("Выберите фото");
       const added =
         p.action === "insertPhoto"
@@ -301,7 +401,10 @@ export function locate(
             p.image +
             '" alt={' +
             json(p.alt ?? "") +
-            '} style={{width:240,height:160,objectFit:"cover",maxWidth:"100%"}} />'
+            '} style={{width:240,height:160,objectFit:' +
+            json(p.style?.objectFit ?? "cover") +
+            ',objectPosition:' + json(p.style?.objectPosition ?? "50% 50%") +
+            ',maxWidth:"100%"}} />'
           : p.action === "insertText"
             ? "<p" + id + ">{" + json(p.text ?? "Текст") + "}</p>"
             : '<button type="button"' +
@@ -309,6 +412,11 @@ export function locate(
               ">{" +
               json(p.text ?? "Кнопка") +
               "}</button>";
+      if (ts.isJsxSelfClosingElement(el)) {
+        const slash = code.lastIndexOf("/", el.end - 1);
+        return code.slice(0, slash) + ">" + added + "</" + tag + ">" + code.slice(el.end);
+      }
+      const at = el.closingElement.getStart();
       return code.slice(0, at) + added + code.slice(at);
     }
     if (p.href !== undefined) {

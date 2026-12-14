@@ -42,6 +42,11 @@
         </div>
       </div>
       <div id="stage-shield" aria-hidden="true"></div>
+      <div id="empty-project" hidden>
+        <b></b><p></p>
+        <button id="empty-brief">Изменить бриф</button>
+        <button id="empty-import">Импортировать</button>
+      </div>
       <div id="shapes-menu" hidden role="menu" aria-label="Фигуры">
         <button type="button" data-shape="rect" title="Квадрат / Прямоугольник (R)" aria-pressed="false">
           <svg aria-hidden="true" viewBox="0 0 24 24"><rect x="4" y="4" width="16" height="16" rx="2" /></svg>
@@ -68,14 +73,30 @@
           <button type="button" id="ask-close" aria-label="Закрыть">×</button>
         </div>
         <div id="ask-summary"></div>
+        <button type="button" id="comment-return" hidden>Вернуться к выделению</button>
         <textarea hidden readonly id="ask-fallback" aria-label="Текст для копирования"></textarea>
-        <textarea id="ask-note" placeholder="Опишите правку для выбранного элемента или объектов на холсте…"></textarea>
+        <textarea id="ask-note" aria-label="Комментарий или задача для Codex" placeholder="Напишите комментарий или опишите правку…"></textarea>
+        <div id="comment-tools">
+          <button type="button" id="comment-save" disabled>Сохранить комментарий</button>
+          <small id="comment-count"></small>
+        </div>
         <div class="pair">
           <button type="button" id="ask-copy">Копировать</button>
           <button type="button" id="ask-submit">Передать в Codex</button>
         </div>
+        <section id="ask-comments" aria-label="Комментарии проекта">
+          <div class="pair" role="group" aria-label="Статус комментариев">
+            <button type="button" id="comment-open" aria-pressed="true">Открытые</button>
+            <button type="button" id="comment-resolved" aria-pressed="false">Решённые</button>
+          </div>
+          <small id="comment-status" role="status"></small>
+          <div id="comment-list"></div>
+        </section>
       </div>
       <nav aria-label="Холст">
+        <button id="gallery-open" title="Проекты" aria-label="Проекты" aria-haspopup="dialog">
+          <svg aria-hidden="true" viewBox="0 0 24 24"><path d="M3 6a2 2 0 0 1 2-2h5l3 3h6a2 2 0 0 1 2 2v9a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2zM3 10h18"/></svg>
+        </button><i></i>
         <button
           id="arrow"
           title="Выбор (V)"
@@ -185,11 +206,23 @@
         <button id="minus" aria-label="Уменьшить">−</button
         ><span id="zoom"></span
         ><button id="plus" aria-label="Увеличить">+</button
-        ><button id="fit" title="Вписать всё" aria-label="Вписать всё">
+        ><button id="fit" title="Вписать всё (Shift+1)" aria-label="Вписать всё" aria-keyshortcuts="Shift+1">
           <svg aria-hidden="true" viewBox="0 0 24 24">
             <path d="M4 9V4h5m6 0h5v5M4 15v5h5m11-5v5h-5" />
           </svg>
         </button>
+        <button id="fit-selection" title="Вписать выделение (Shift+2)" aria-label="Вписать выделение" aria-keyshortcuts="Shift+2" disabled>
+          <svg aria-hidden="true" viewBox="0 0 24 24">
+            <path d="M3 7V3h4m10 0h4v4M3 17v4h4m10 0h4v-4" />
+            <rect x="8" y="8" width="8" height="8" rx="1" />
+          </svg>
+        </button>
+        <button id="map-toggle" title="Мини-карта (M)" aria-label="Мини-карта" aria-keyshortcuts="M" aria-controls="minimap" aria-expanded="false">
+          <svg aria-hidden="true" viewBox="0 0 24 24">
+            <path d="M3 6l6-3 6 3 6-3v15l-6 3-6-3-6 3zM9 3v15M15 6v15" />
+          </svg>
+        </button>
+        <canvas id="minimap" tabindex="0" hidden role="group" aria-label="Мини-карта. Перемещайте область просмотра стрелками или перетаскиванием" title="Нажмите для перехода или перетащите область просмотра"></canvas>
       </nav>
     </div>
     <aside id="panel" hidden>
@@ -200,7 +233,11 @@
       <div class="scroll">
         <select id="boards" aria-label="Выбрать рамку"></select>
         <details id="tree" open><summary>Слои · Shift для группы</summary><div id="layers"></div></details>
-        <section id="code-view" hidden><div id="css-view"></div><details id="tsx"><summary>Исходник TSX</summary><pre id="source"></pre></details></section>
+        <section id="code-view" hidden>
+          <button id="export-component" title="ZIP с TSX и стилями сохранённого слоя" disabled>Экспорт компонента React</button>
+          <output id="component-report" role="status"></output>
+          <div id="css-view"></div><details id="tsx"><summary>Исходник TSX</summary><pre id="source"></pre></details>
+        </section>
         <section id="tweak-view" hidden><div id="variables"></div><details id="quick"><summary>Быстрые стили</summary><div id="presets"></div></details></section>
         <div id="fields"></div>
       </div>
@@ -216,6 +253,7 @@
       ><button id="ping" disabled>Ping</button
       ><button id="extra">+ Dashboard</button>
     </div>
+    <button id="gallery-menu">Мои проекты</button>
     <button id="studio-open">Варианты · Токены · Импорт · Экспорт ↗</button>
     <details open>
       <summary>Бриф <span>Tech · Dark · 1 вариант</span></summary>
@@ -239,12 +277,30 @@
       </div>
     </details>
   </section>
+  <dialog id="gallery" aria-labelledby="gallery-title">
+    <div class="pt"><b id="gallery-title">Мои проекты</b><button id="gallery-close" aria-label="Закрыть проекты">×</button></div>
+    <div id="gallery-content">
+      <div id="gallery-browse">
+        <div class="gallery-bar"><input type="search" id="gallery-search" aria-label="Поиск проектов" placeholder="Найти проект или задачу" /><button id="project-new">Новый проект</button></div>
+        <div id="project-list"></div>
+      </div>
+      <form id="project-form" hidden>
+        <label>Название<input id="project-name" maxlength="64" required autocomplete="off" /></label>
+        <label>Идентификатор папки<input id="project-id" required maxlength="40" pattern="[a-z][a-z0-9\-]{0,39}" spellcheck="false" autocomplete="off" /></label>
+        <small id="project-location"></small>
+        <label>Задача<textarea id="project-brief" required maxlength="180" placeholder="Например, сайт городской кофейни"></textarea></label>
+        <div class="gallery-bar"><button type="button" id="project-back">Назад</button><button type="submit" id="project-confirm"></button></div>
+      </form>
+      <output id="gallery-status" role="status"></output>
+    </div>
+  </dialog>
   <dialog id="studio" aria-label="Дизайн проекта">
     <div class="pt"><b>Дизайн проекта</b><button id="studio-close" aria-label="Закрыть">×</button></div>
     <div class="studio-content">
       <label>Страница<select id="studio-target"></select></label>
-      <div class="pair"><button id="fork">Новый вариант</button><button id="export-png">PNG</button><button id="export-pdf">PDF</button></div>
-      <p>Вариант копирует связанный набор страниц. Экспорт сохраняет выбранную рамку в папку .editor.</p>
+      <div class="pair"><button id="fork">Новый вариант</button><button id="export-png">PNG</button><button id="export-pdf">PDF</button><button id="export-html">HTML</button></div>
+      <output id="studio-report" role="status"></output>
+      <p>Вариант копирует связанный набор страниц. HTML можно открыть без сети. Для экспорта слоя выберите его и откройте Code.</p>
       <h4>Дизайн-токены</h4>
       <small id="token-file"></small>
       <div id="token-list"></div>
@@ -252,7 +308,6 @@
       <p>Выберите папку src с App.tsx или pages/*.tsx. Будут скопированы локальные TSX, TS и CSS. До 48 файлов, 3 МБ.</p>
       <label id="folder-button">Выбрать папку src<input id="import-dir" type="file" webkitdirectory multiple aria-label="Папка src"></label>
       <button id="import-set" disabled>Добавить на холст</button>
-      <output id="studio-report" role="status"></output>
     </div>
   </dialog>
   <output id="status" role="status">Подключение MCP…</output>

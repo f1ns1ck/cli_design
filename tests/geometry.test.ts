@@ -9,13 +9,47 @@ import {
   hitTestObjects,
   marqueeHits,
   moveObject,
+  overviewTransform,
   place,
   resizeObject,
   screenToWorld,
   snapAnglePoint,
+  visibleArea,
   zoomAt,
 } from "../packages/canvas-core";
 import { startLayout, layout, type CanvasObject } from "../packages/contracts";
+it("keeps the viewport and remote frames on the map beyond the normal zoom limits", () => {
+  const area = visibleArea({ x: 90, y: -50, zoom: 0.5 }, 600, 400);
+  expect(area).toEqual({ x: -180, y: 100, w: 1200, h: 800 });
+  const items = [
+    { x: -94000, y: -3500, w: 300, h: 600 },
+    { x: 97000, y: 8000, w: 1200, h: 800 },
+  ];
+  const transform = overviewTransform(items, area, 210, 138);
+  for (const r of [...items, area]) {
+    const left = r.x * transform.zoom + transform.x;
+    const top = r.y * transform.zoom + transform.y;
+    expect(left).toBeGreaterThanOrEqual(9.99);
+    expect(top).toBeGreaterThanOrEqual(9.99);
+    expect(left + r.w * transform.zoom).toBeLessThanOrEqual(200.01);
+    expect(top + r.h * transform.zoom).toBeLessThanOrEqual(128.01);
+    expect(screenToWorld(transform, left, top).x).toBeCloseTo(r.x);
+  }
+});
+it("centers a mixed selection with a vertical line and respects saved camera bounds", () => {
+  const v = fit(
+    [
+      { x: -600, y: 0, w: 400, h: 200 },
+      { x: 600, y: 0, w: 0, h: 400 },
+    ],
+    642,
+    518,
+  );
+  expect(screenToWorld(v, 321, 240)).toEqual({ x: 0, y: 200 });
+  const remote = fit([{ x: 90000, y: -90000, w: 10, h: 10 }], 640, 480);
+  expect(layout.safeParse({ boards: [], camera: remote }).success).toBe(true);
+  expect(screenToWorld(remote, 320, 221).x).toBeCloseTo(90005);
+});
 it("anchors cursor at negative coordinates", () => {
   const v = { x: 170, y: 210, zoom: 0.35 },
     p = screenToWorld(v, 33, 69);

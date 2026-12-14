@@ -66,7 +66,7 @@ body,
   padding-bottom: 7px;
   cursor: move;
 }
-.board.active div,
+.board:is(.active, .inspected) div,
 .board:hover div {
   color: var(--accent);
 }
@@ -104,7 +104,8 @@ iframe {
   cursor: move;
 }
 #stage.edit .board:hover,
-.board.active {
+.board.active,
+#world:not(:has(.board.active)) .board.inspected {
   outline: 2px solid #68b7ff;
 }
 #objects-layer,
@@ -295,8 +296,51 @@ iframe {
   color: #b8b8c2;
   max-height: 90px;
   overflow: auto;
+  overflow-wrap: anywhere;
+  white-space: pre-wrap;
+  user-select: text;
 }
 #ask-composer{max-height:calc(100% - 68px);overflow:auto}
+#ask-composer #ask-fallback { min-height: 96px; }
+#ask-composer #ask-note { margin-bottom: 0; }
+#ask-composer #ask-note::placeholder { color: var(--muted); }
+#ask-composer :is(#comment-tools, .comment-actions) {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 4px;
+}
+#ask-composer #comment-tools { margin: 2px 12px 7px; }
+#ask-composer :is(#comment-save, #comment-return, .comment-actions button) {
+  font-size: 12px;
+  padding: 5px 7px;
+  border: none;
+  color: var(--accent);
+}
+#ask-composer #comment-return { margin: 5px 12px 0; }
+#ask-composer #ask-comments {
+  margin-top: 12px;
+  padding-top: 10px;
+  border-top: 1px solid var(--line);
+}
+#ask-composer #comment-status:not(:empty) { display: block; margin: 8px 12px 0; }
+#ask-composer #comment-list {
+  max-height: min(28vh, 255px);
+  overflow: auto;
+  scrollbar-width: thin;
+  overscroll-behavior: contain;
+  padding: 0 12px;
+  user-select: text;
+}
+#ask-composer #comment-list article {
+  padding: 9px 0;
+  overflow-wrap: anywhere;
+  line-height: 1.4;
+}
+#ask-composer #comment-list article + article { border-top: 1px solid var(--line); }
+#ask-composer .comment-text { margin: 3px 0 6px; white-space: pre-wrap; }
+#ask-composer [data-stale="true"] small { color: #ffcd8c; }
 #ask-note,#ask-fallback {
   width: calc(100% - 24px);
   margin: 8px 12px;
@@ -432,7 +476,22 @@ button[aria-expanded="true"] {
   text-align: center;
   color: #ccc;
 }
-@container (max-width:680px) {
+#minimap {
+  position: absolute;
+  bottom: calc(100% + 6px);
+  right: 0;
+  width: min(212px, 90cqw);
+  height: min(138px, 26vh);
+  background: #202020;
+  border-radius: 10px;
+  box-shadow: 0 4px 16px #0005, inset 0 0 0 1px var(--line);
+  cursor: grab;
+  touch-action: none;
+}
+#minimap:active {
+  cursor: grabbing;
+}
+@container (max-width:940px) {
   #scale {
     bottom: 59px;
     right: 8px;
@@ -442,7 +501,7 @@ button[aria-expanded="true"] {
     min-width: 25px;
   }
 }
-@container (max-width:412px) {
+@container (max-width:500px) {
   #ask span {
     display: none;
   }
@@ -454,7 +513,7 @@ button[aria-expanded="true"] {
     margin: 0 1px;
   }
 }
-@container (max-width:318px) {
+@container (max-width:390px) {
   nav {
     gap: 0;
   }
@@ -463,9 +522,12 @@ button[aria-expanded="true"] {
   }
   nav button,
   #ask {
-    min-width: 23px;
+    min-width: 24px;
     padding: 0 2px;
   }
+}
+@container (max-width:340px) {
+  #gallery-open { display:none }
 }
 #panel {
   width: 285px;
@@ -664,7 +726,45 @@ summary span {
 #element-popup.inline-edit button:first-of-type{color:#c3b4ff}
 .layer button[data-drop=before]{box-shadow:inset 0 2px #a48aff}
 .layer button[data-drop=after]{box-shadow:inset 0 -2px #a48aff}
-#studio-open{display:block;width:calc(100% - 24px);margin:12px auto 0;color:#d2c8ff}
+#studio-open,#gallery-menu{display:block;width:calc(100% - 24px);margin:12px auto 0;color:#d2c8ff}
+#project{min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+#empty-project{position:absolute;left:50%;top:42%;transform:translate(-50%,-50%);width:min(360px,90%);text-align:center;overflow-wrap:anywhere;pointer-events:none}
+#empty-project button{pointer-events:auto}
+#stage:is(.moving,.creating,.hand,.edit) #empty-project{display:none}
+#empty-project b{font-size:18px}
+#empty-project p{margin:8px auto 18px;max-width:40ch;font-size:13px}
+#empty-project button{margin:2px}
+#gallery{padding:0;color:inherit;background:#202023;border:1px solid var(--line);border-radius:14px;width:min(810px,96vw);max-height:88vh;scrollbar-width:thin}
+#gallery::backdrop{background:#09090b99}
+#gallery .pt{position:sticky;top:0;background:#202023;z-index:1;padding:10px 16px;font-size:16px}
+#gallery-close{font-size:18px}
+#gallery-content{padding:16px}
+.gallery-bar{display:flex;gap:10px;align-items:center;justify-content:space-between}
+.gallery-bar button{flex:none}
+#gallery[aria-busy] button{pointer-events:none;opacity:.6}
+#project-new,#project-confirm,#empty-brief{background:#c1b6ff;color:#181527;font-weight:600;border-color:transparent}
+#project-new:hover,#project-confirm:hover,#empty-brief:hover{background:#d7cfff}
+#project-list{display:grid;gap:12px;margin-top:16px;grid-template-columns:repeat(auto-fill,minmax(min(100%,230px),1fr))}
+#project-list article{min-width:0;display:grid;grid-template-columns:1fr 1fr;gap:2px;padding:4px;background:#29292d;border-radius:11px}
+#project-list article:has([aria-current]){outline:1px solid var(--accent)}
+#project-list button{border:none;background:transparent;color:#c4c4cc;font-size:12px;padding:7px 4px}
+#project-list button:hover{background:#3c3c42;color:white}
+#project-list .project-open{grid-column:1/-1;text-align:left;padding:0 0 6px}
+#gallery-search::placeholder{color:#b0b0b9}
+#project-list .project-open{min-width:0}
+#project-list b,#project-list small,.project-task{display:block;margin:6px 8px 0;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.project-task{margin-top:3px;color:#d4d4de}
+#project-list b{font-size:14px;color:#f4f4f8}
+#project-list small{margin-top:2px}
+.project-preview{display:grid;place-items:center;background:#171719;position:relative;aspect-ratio:23/11;color:var(--muted);border-radius:8px}
+.project-preview i{position:absolute;min-width:1px;min-height:1px;border:1px solid #90909c;background:#454550;border-radius:2px}
+[aria-current] .project-preview i{border-color:var(--accent);background:#325679}
+#project-form{display:grid;gap:14px;max-width:460px;margin:auto}
+#project-form label{font-size:13px;color:#cacacf}
+#project-location{margin-top:-10px}
+#gallery-status:not(:empty),#component-report:not(:empty){display:block;margin:12px 0;overflow-wrap:anywhere;user-select:text;color:#d6ccff}
+#export-component{width:100%;margin-bottom:10px}
+#studio .pair{flex-wrap:wrap}
 #studio{margin:auto;padding:0;width:min(410px,95vw);max-height:88vh;overflow:auto;background:#202023;color:#fafafa;border:1px solid #44444c;border-radius:16px;box-shadow:0 12px 54px #0007;scrollbar-width:thin}
 #studio::backdrop{background:#07070a88}
 #studio .pt{position:sticky;top:0;background:#202023}
@@ -782,3 +882,23 @@ summary span {
 #panel .inspector .value-box input[type=color]{border-radius:4px}
 #panel .inspector .value-box button{margin-left:auto}
 @media(min-width:641px) and (max-width:780px){#panel .individual{margin-left:60px}}
+
+/* Properties: local photos, focal point and layout inputs */
+#panel #choose-photo {width:100%;padding:6px 8px}
+#panel #image-fields small {display:block;margin:4px 0 7px}
+#panel #photo-crop {display:grid;grid-template-columns:minmax(0,1fr) 76px;gap:4px 8px;align-items:center}
+#panel #photo-anchors {grid-column:2;grid-row:1/3;display:grid;grid-template-columns:repeat(3,1fr);gap:1px}
+#panel #photo-anchors button {height:24px;border:0;padding:0;background:#303030;border-radius:4px;display:grid;place-items:center;color:#aaa}
+#panel #photo-anchors button::before {content:"";width:6px;height:6px;border-radius:50%;background:currentColor}
+#panel #photo-anchors button:hover {background:#505050}
+#panel #photo-anchors button[aria-pressed=true] {background:#b4a6f1;color:#202020}
+#panel #recent-photos {display:flex;gap:6px}
+#panel #recent-photos button {padding:0;flex:0 1 54px;min-width:0;overflow:hidden;border-radius:6px}
+#panel #recent-photos img {display:block;width:100%;height:40px;object-fit:cover}
+#panel #recent-photos button:hover {outline:1px solid #b4a6f1}
+#panel :is(.layout-fields,#image-fields) input:invalid {outline:1px solid #ffa5af}
+#panel .inspector .layout-fields .pair>select {width:96px;padding-inline:6px}
+@media(max-height:500px) {
+  #panel .inspector:has(#image-fields,.layout-fields) :is(h4,details) {margin-inline:-8px;padding-inline:8px}
+  #panel .inspector .layout-fields .pair>select {width:74px}
+}

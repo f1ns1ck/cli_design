@@ -1,6 +1,10 @@
 import type { App } from "@modelcontextprotocol/ext-apps";
-import { isSegmentObject, type IframeProbe } from "../canvas-core";
+import type { IframeProbe } from "../canvas-core";
+import { installAsk } from "./ask";
 import type { CanvasObject, Layout, Project } from "../contracts";
+import { isContainer } from "../preview-runtime/containers";
+import { layoutFields } from "./layout-fields";
+import { imageFields, type Photo } from "./image-fields";
 type Board = Layout["boards"][number];
 type Picked = {
   instance: number;
@@ -40,29 +44,6 @@ const color = (s: string) => {
           .join("")
     : "#000000";
 };
-async function photo(file: File) {
-  if (
-    !file ||
-    !["image/png", "image/jpeg", "image/webp"].includes(file.type) ||
-    file.size > 12000000
-  )
-    throw Error("Нужен PNG, JPEG или WebP до 12 МБ");
-  const image = await createImageBitmap(file);
-  try {
-    const c = make("canvas");
-    for (const size of [1600, 1200, 900, 640, 420]) {
-      const scale = Math.min(1, size / Math.max(image.width, image.height));
-      c.width = Math.max(1, Math.round(image.width * scale));
-      c.height = Math.max(1, Math.round(image.height * scale));
-      c.getContext("2d")!.drawImage(image, 0, 0, c.width, c.height);
-      const data = c.toDataURL("image/webp", 0.84);
-      if (data.length <= 160000) return data;
-    }
-    throw Error("Слишком большое изображение");
-  } finally {
-    image.close();
-  }
-}
 export function properties(
   focus: (id: string) => void,
   setTool: (name: string) => void,
@@ -118,6 +99,7 @@ export function properties(
       pick.previewRevision !== frame.dataset.rev
     ) {
       board();
+      void ask.refresh();
       message("Страница обновлена · выберите элемент заново");
     }
   }
@@ -170,13 +152,19 @@ export function properties(
     tag: string;
     label: string;
   };
-  const trees = new WeakMap<HTMLIFrameElement, Layer[]>();
+  const trees = new WeakMap<
+    HTMLIFrameElement,
+    { list: Layer[]; revision: string }
+  >();
+  let clipboard: Picked | undefined,
+    repeated = false;
   let group: Picked[] = [];
   const tree = get("tree"),
     layers = get("layers"),
     source = get("source"),
     presets = get("presets");
   function tab(name: string) {
+    get<HTMLButtonElement>("export-component").disabled = !pick || group.length > 1;
     for (const b of get("tabs").children)
       b.setAttribute("aria-pressed", String(name === b.id));
     fields.hidden = name !== "properties";
@@ -197,14 +185,68 @@ export function properties(
     get(name).onclick = () => tab(name);
   let dragging:
     { item: Layer; frame: HTMLIFrameElement; revision: string } | undefined;
+  function structuralEdit(
+    selection: Picked,
+    targetKey: string,
+    action: "before" | "after" | "inside" | "paste" | "pasteAfter",
+  ) {
+    const copying = action === "paste" || action === "pasteAfter";
+    const stamp = epoch;
+    guard(async () => {
+      try {
+        await commit(async (p) => {
+          if (stamp !== epoch || id !== selection.artboardId)
+            throw Error("Выбор изменился. Повторите действие");
+          const r = await call("canvas_edit_element", {
+            selection,
+            expectedRevision: p.revision,
+            change: { action, targetKey },
+          });
+          remember(r.undo);
+          // Only our own paste can advance the clipboard to a new revision.
+          if (copying && clipboard === selection && r.pasted)
+            clipboard = { ...selection, ...r.pasted, instance: 0 };
+        }, copying ? "Слой вставлен" : "Слой перемещён");
+      } catch (e) {
+        const text = e instanceof Error ? e.message : String(e);
+        if (/STALE_SELECTION|CONFLICT/.test(text))
+          message(copying
+            ? "Страница изменилась. Скопируйте слой заново"
+            : "Страница изменилась. Выберите слои заново");
+        else if (text.includes("SOURCE_TOO_LARGE"))
+          message("Файл слишком большой. Выберите слой меньшего размера");
+        else if (text.includes("BUILD_FAILED"))
+          message("Не удалось собрать страницу. Изменения отменены");
+        else message(text);
+      }
+    });
+  }
+  function clipboardAction(copy: boolean) {
+    if (!pick || group.length !== 1) return message("Выберите один слой");
+    if (repeated || pick.instance)
+      return message("Выберите слой вне повторяющегося шаблона");
+    if (copy) {
+      clipboard = pick;
+      return message("Слой скопирован. Выберите место и нажмите Ctrl+V");
+    }
+    if (!clipboard) return message("Сначала скопируйте слой");
+    if (clipboard.artboardId !== pick.artboardId)
+      return message("Выберите место для вставки в той же рамке");
+    if (clipboard.previewRevision !== pick.previewRevision)
+      return message("Страница изменилась. Скопируйте слой заново");
+    if (!pickHint) return message("Дождитесь загрузки свойств слоя");
+    const inside = isContainer(pickHint.tag) && clipboard.key !== pick.key;
+    structuralEdit(clipboard, pick.key, inside ? "paste" : "pasteAfter");
+  }
   function showTree() {
     const frame = [...frames.keys()].find(
       (f) => f.parentElement?.dataset.id === id,
     );
-    const list = frame && trees.get(frame);
+    const snapshot = frame && trees.get(frame);
+    const list = snapshot?.list;
     const top = layers.scrollTop;
     layers.replaceChildren();
-    if (!frame || !list?.length) {
+    if (!frame || !list?.length || snapshot?.revision !== frame.dataset.rev) {
       layers.textContent = "Нет доступных слоёв";
       return;
     }
@@ -218,37 +260,53 @@ export function properties(
       btn.dataset.tag = item.tag;
       btn.draggable = true;
       btn.ondragstart = (e) => {
-        if (!frame.dataset.rev) return;
+        if (!frame.dataset.rev || snapshot?.revision !== frame.dataset.rev) {
+          e.preventDefault();
+          return message("Дерево обновляется. Повторите перенос");
+        }
         dragging = { item, frame, revision: frame.dataset.rev };
-        e.dataTransfer?.setData("text/plain", item.tag);
+        if (e.dataTransfer) {
+          e.dataTransfer.effectAllowed = "move";
+          e.dataTransfer.setData("text/plain", item.tag);
+        }
+      };
+      const resetDrop = () => {
+        btn.removeAttribute("data-drop");
+        btn.style.boxShadow = "";
       };
       btn.ondragend = () => {
         dragging = undefined;
-        btn.removeAttribute("data-drop");
+        resetDrop();
       };
-      const direction = (e: DragEvent) =>
-        e.clientY < btn.getBoundingClientRect().top + btn.offsetHeight / 2
-          ? "before"
-          : "after";
+      const direction = (e: DragEvent) => {
+        const rect = btn.getBoundingClientRect();
+        const y = (e.clientY - rect.top) / rect.height;
+        if (isContainer(item.tag) && y >= 0.25 && y <= 0.75) return "inside";
+        return y < 0.5 ? "before" : "after";
+      };
       btn.ondragover = (e) => {
         if (dragging?.frame !== frame || dragging.item.key === item.key) return;
         e.preventDefault();
+        if (e.dataTransfer) e.dataTransfer.dropEffect = "move";
         btn.dataset.drop = direction(e);
+        btn.style.boxShadow =
+          btn.dataset.drop === "inside" ? "inset 0 0 0 2px #a48aff" : "";
       };
-      btn.ondragleave = () => btn.removeAttribute("data-drop");
+      btn.ondragleave = (e) => {
+        if (!btn.contains(e.relatedTarget as Node | null)) resetDrop();
+      };
       btn.ondrop = (e) => {
         e.preventDefault();
-        btn.removeAttribute("data-drop");
+        resetDrop();
         const from = dragging;
         dragging = undefined;
+        if (!from || from.frame !== frame || from.item.key === item.key) return;
         if (
-          !from ||
-          from.frame !== frame ||
+          !frame.isConnected ||
           frame.dataset.rev !== from.revision ||
-          frame.parentElement?.dataset.id !== id ||
-          from.item.key === item.key
+          frame.parentElement?.dataset.id !== id
         )
-          return;
+          return message("Страница изменилась. Повторите перенос");
         if (
           list.some(
             (x) =>
@@ -265,19 +323,14 @@ export function properties(
           visible: from.item.label,
           previewRevision: from.revision,
         };
-        const change = { action: direction(e), targetKey: item.key };
-        guard(() =>
-          commit(async (p) => {
-            const r = await call("canvas_edit_element", {
-              selection,
-              expectedRevision: p.revision,
-              change,
-            });
-            remember(r.undo);
-          }, "Порядок слоёв сохранён"),
-        );
+        structuralEdit(selection, item.key, direction(e));
       };
-      btn.title = item.label;
+      btn.title = [
+        item.label,
+        isContainer(item.tag)
+          ? "Перенос: в центр — внутрь, к краю — до или после слоя"
+          : "Перенос: к верхнему краю — до слоя, к нижнему — после",
+      ].filter(Boolean).join("\n");
       const names: Record<string, string> = {
         section: "Section",
         div: "Group",
@@ -535,6 +588,7 @@ export function properties(
     true,
   );
   popup.onkeydown = (e) => {
+    if (clipboardShortcut(e)) return;
     e.stopPropagation();
     if (e.key === "Escape") {
       e.preventDefault();
@@ -588,9 +642,20 @@ export function properties(
           dismiss();
           fn();
         });
+      const copy = action("Копировать", () => clipboardAction(true));
+      const paste = action("Вставить", () => clipboardAction(false));
+      copy.title = "Копировать со всеми вложенными слоями (Ctrl+C)";
+      paste.disabled = !clipboard;
+      paste.title = !clipboard
+        ? "Сначала скопируйте слой"
+        : pickHint && isContainer(pickHint.tag) && clipboard.key !== pick?.key
+          ? "Вставить внутрь (Ctrl+V)"
+          : "Вставить после слоя (Ctrl+V)";
       popup.append(
         action("Родитель", () => post(frame, { type: "up" })),
         action("Код слоя", () => tab("code")),
+        copy,
+        paste,
         action("Дублировать", () => get("duplicate").click()),
         action("Ask Codex", () => get("ask").click()),
         action("Удалить…", () => {
@@ -618,6 +683,7 @@ export function properties(
   }
   function clear() {
     dismiss();
+    get("component-report").textContent = "";
     group = [];
     fields.className = "";
     get("css-view").replaceChildren();
@@ -629,6 +695,7 @@ export function properties(
     epoch++;
     pick = undefined;
     pickHint = undefined;
+    ask.changed();
     fields.replaceChildren();
     panel.querySelector(".scroll")!.scrollTop = 0;
     share.hidden = true;
@@ -637,7 +704,7 @@ export function properties(
   function mark() {
     for (const n of document.querySelectorAll<HTMLElement>(".board"))
       n.classList.toggle(
-        "active",
+        "inspected",
         n.dataset.id === id && !history && !panel.hidden,
       );
   }
@@ -770,7 +837,17 @@ export function properties(
   }
   function sync(data: Project) {
     if (projectId !== data.id) {
+      recentPhotos.length = 0;
+      if (projectId) {
+        ask.reset();
+        studio.close();
+        requestId++;
+        layers.replaceChildren();
+        get("variables").replaceChildren();
+      }
       projectId = data.id;
+      clipboard = undefined;
+      dragging = undefined;
       undo = [];
       redo = [];
       id = "";
@@ -790,6 +867,7 @@ export function properties(
     if (!panel.hidden && !history && !pick) board();
     else if (pick && data.layout.boards.some((b) => b.id === id))
       base = data.revision;
+    ask.sync();
   }
   function open(on: boolean) {
     if (on && !selecting() && tool !== "mode") choose("arrow");
@@ -808,10 +886,7 @@ export function properties(
     shapesMenu = get("shapes-menu"),
     shapeBtn = get("shape"),
     shapeCaret = get("shape-caret"),
-    shapeIcon = get("shape-icon"),
-    askComposer = get("ask-composer"),
-    askSummary = get("ask-summary"),
-    askNote = get<HTMLTextAreaElement>("ask-note");
+    shapeIcon = get("shape-icon");
   let lastShape = "arrow";
   const SHAPE_SVG: Record<string, string> = {
     rect: '<rect x="4" y="4" width="16" height="16" rx="2"/>',
@@ -860,7 +935,7 @@ export function properties(
       file = get("token-file");
     list.replaceChildren();
     file.textContent = "";
-    for (const k of ["fork", "export-png", "export-pdf"])
+    for (const k of ["fork", "export-png", "export-pdf", "export-html"])
       get<HTMLButtonElement>(k).disabled = !artboardId;
     if (!artboardId) return;
     try {
@@ -929,14 +1004,36 @@ export function properties(
     report.textContent = "";
     void loadTokens();
   };
-  for (const format of ["png", "pdf"])
+  const componentButton = get<HTMLButtonElement>("export-component");
+  componentButton.onclick = async () => {
+    if (!pick || group.length > 1) return;
+    const selection = pick, output = get("component-report");
+    componentButton.disabled = true;
+    output.textContent = "Сохраняем компонент…";
+    try {
+      await flushLayout();
+      if (pick !== selection) return;
+      const result = await call("canvas_export_component", { selection, expectedRevision: current()!.revision });
+      if (pick === selection) output.textContent = result.path;
+    } catch (error) {
+      if (pick === selection) {
+        const text = String(error);
+        output.textContent = text.includes("UNSUPPORTED_COMPONENT")
+          ? "Выберите целый компонент или слой вне цикла и условия. " + text.split("UNSUPPORTED_COMPONENT:").pop()
+          : text.includes("STALE_SELECTION") ? "Макет изменился. Выберите слой заново." : text;
+      }
+    } finally {
+      componentButton.disabled = !pick || group.length > 1;
+    }
+  };
+  for (const format of ["png", "pdf", "html"])
     get("export-" + format).onclick = () =>
       runStudio(async () => {
         await flushLayout();
-        const result = await call("canvas_export_frame", {
+        const result = await call(format === "html" ? "canvas_export_html" : "canvas_export_frame", {
           artboardId: target.value,
           expectedRevision: current()!.revision,
-          format,
+          ...(format === "html" ? {} : { format }),
         });
         report.textContent = result.path;
       });
@@ -1032,189 +1129,32 @@ export function properties(
   )) {
     btn.onclick = () => choose(`shape:${btn.dataset.shape}`);
   }
-  function renderAskSummary() {
-    const parts: string[] = [];
-    if (pick) {
-      const loc = pickHint
-        ? `<${pickHint.tag}> · ${pickHint.path.split("/").pop()}:${pickHint.line}`
-        : `элемент (${pick.artboardId})`;
-      const txt = pick.visible ? ` «${pick.visible.slice(0, 60)}»` : "";
-      if (group.length > 1) parts.push("Группа из " + group.length + " слоёв");
-      parts.push(`• Внутри рамки ${pick.artboardId}: ${loc}${txt}`);
-    }
-    const summary = canvasBridge?.getSelectedSummary();
-    if (summary) {
-      for (const b of summary.boards) {
-        parts.push(`• Рамка ${b.name ?? b.id} (${b.w}×${b.h})`);
-      }
-      for (const a of summary.annotations) {
-        if (a.kind === "text")
-          parts.push(`• [text] «${(a.text ?? "").trim()}» (${a.x}, ${a.y})`);
-        else if (a.kind === "frame" || a.kind === "section")
-          parts.push(`• [${a.kind}] "${a.label ?? a.kind}" (${a.w}×${a.h})`);
-        else if (isSegmentObject(a))
-          parts.push(`• [${a.kind}] (${a.x1}, ${a.y1}) → (${a.x2}, ${a.y2})`);
-        else parts.push(`• [${a.kind}] (${a.w}×${a.h} @ ${a.x}, ${a.y})`);
-      }
-    }
-    get("ask-submit").textContent = appClient?.getHostCapabilities()?.message
-      ? "Передать в Codex"
-      : "Подготовить для чата";
-    get("ask-fallback").hidden = true;
-    askSummary.textContent =
-      parts.length > 0
-        ? parts.join("\n")
-        : "Выберите элемент внутри рамки (кликом в режиме V) или объекты на холсте.";
-    askSummary.style.whiteSpace = "pre-wrap";
-  }
-  get("stage").addEventListener("lostpointercapture", () => {
-    if (!askComposer.hidden) renderAskSummary();
+  const ask = installAsk({
+    app: appClient, current, message, call, transaction, flushLayout,
+    capture() {
+      if (pick) return {
+        selection: group.length > 1 ? { elements: group } : pick,
+        hint: pickHint,
+      };
+      const canvas = canvasBridge?.getSelectedSummary();
+      return {
+        selection: {
+          boardIds: canvas?.boards.map((b) => b.id) ?? [],
+          annotationIds: canvas?.annotations.map((a) => a.id) ?? [],
+        },
+        canvas,
+      };
+    },
   });
-  function buildAskPrompt() {
-    const lines: string[] = [];
-    const proj = current();
-    if (proj) lines.push(`Проект ${proj.id} (v${proj.revision}).`);
-    if (askNote.value.trim()) lines.push(`Задача: ${askNote.value.trim()}`);
-    if (pick) {
-      const loc = pickHint
-        ? `<${pickHint.tag}> (${pickHint.path}:${pickHint.line})`
-        : pick.artboardId;
-      lines.push(
-        "Прочитай canvas_get_selection и проверь сохранённый вид через canvas_get_screenshot для " +
-          pick.artboardId +
-          ".",
-      );
-      if (group.length > 1)
-        lines.push(
-          "Общая правка через canvas_edit_elements для " +
-            group.map((p) => p.key).join(", "),
-        );
-      lines.push(
-        `Выбранный элемент: ${loc}${pick.visible ? ` "${pick.visible.slice(0, 120)}"` : ""} [key=${pick.key}]`,
-      );
-    }
-    const summary = canvasBridge?.getSelectedSummary();
-    if (
-      summary &&
-      (summary.boards.length > 0 || summary.annotations.length > 0)
-    ) {
-      lines.push("Элементы / аннотации на холсте:");
-      for (const b of summary.boards) {
-        lines.push(`- [artboard ${b.id}] ${b.name ?? b.id} (${b.w}×${b.h})`);
-      }
-      for (const a of summary.annotations) {
-        if (a.kind === "text")
-          lines.push(`- [text] "${(a.text ?? "").trim()}" @ (${a.x}, ${a.y})`);
-        else if (a.kind === "frame" || a.kind === "section")
-          lines.push(
-            `- [${a.kind}] "${a.label ?? a.kind}" (${a.w}×${a.h} @ ${a.x}, ${a.y})`,
-          );
-        else if (isSegmentObject(a))
-          lines.push(`- [${a.kind}] (${a.x1}, ${a.y1}) -> (${a.x2}, ${a.y2})`);
-        else lines.push(`- [${a.kind}] (${a.w}×${a.h} @ ${a.x}, ${a.y})`);
-      }
-    }
-    return lines.join("\n");
-  }
-  let sharing: Promise<void> | undefined;
-  function shareCurrent() {
-    const job = (sharing ?? Promise.resolve())
-      .catch(() => {})
-      .then(saveSelection);
-    sharing = job;
-    return job;
-  }
-  async function saveSelection() {
-    const selected = pick;
-    const summary = canvasBridge?.getSelectedSummary();
-    const selection =
-      group.length > 1
-        ? { elements: group }
-        : (selected ?? {
-            boardIds: summary?.boards.map((b) => b.id) ?? [],
-            annotationIds: summary?.annotations.map((a) => a.id) ?? [],
-          });
-    await flushLayout();
-    if (selected !== pick)
-      throw Error("Выделение изменилось. Повторите отправку.");
-    await call("canvas_set_selection", { selection });
-  }
-  get("ask").onclick = () => {
-    if (!askComposer.hidden) {
-      askComposer.hidden = true;
+  function shortcut(code: string) {
+    if (code === "KeyM") {
+      get("map-toggle").click();
       return;
     }
-    if (!pick || !share.hidden) {
-      guard(async () => {
-        await shareCurrent();
-        message("Выбор сохранён · опишите правку или продолжайте в чате Codex");
-      });
-    }
-    askComposer.hidden = !askComposer.hidden;
-    if (!askComposer.hidden) {
-      renderAskSummary();
-      requestAnimationFrame(() => askNote.focus());
-    }
-  };
-  get("ask-close").onclick = () => {
-    askComposer.hidden = true;
-  };
-  const copyFallback = get<HTMLTextAreaElement>("ask-fallback");
-  function manualCopy(text: string) {
-    copyFallback.hidden = false;
-    copyFallback.value = text;
-    copyFallback.focus();
-    copyFallback.select();
-    message("Нажмите Ctrl+C и вставьте текст в чат Codex");
-  }
-  if (!appClient?.getHostCapabilities()?.message)
-    get("ask-submit").textContent = "Подготовить для чата";
-  get("ask-copy").onclick = async () => {
-    const promptText = buildAskPrompt();
-    try {
-      await navigator.clipboard.writeText(promptText);
-      message("Промпт скопирован в буфер обмена");
-    } catch {
-      manualCopy(promptText);
-    }
-  };
-  get("ask-submit").onclick = () =>
-    guard(async () => {
-      await shareCurrent();
-      const promptText = buildAskPrompt();
-      if (appClient?.getHostCapabilities()?.updateModelContext) {
-        await appClient
-          .updateModelContext({
-            content: [{ type: "text", text: promptText }],
-          })
-          .catch(() => {});
-      }
-      if (appClient?.getHostCapabilities()?.message) {
-        const res = await appClient.sendMessage({
-          role: "user",
-          content: [{ type: "text", text: promptText }],
-        });
-        if (!res.isError) {
-          askComposer.hidden = true;
-          askNote.value = "";
-          message("Запрос передан в Codex");
-          return;
-        }
-      }
-      try {
-        await navigator.clipboard.writeText(promptText);
-        message("Выбор сохранён для Codex · промпт скопирован в буфер обмена");
-      } catch {
-        manualCopy(promptText);
-        return;
-      }
-      askComposer.hidden = true;
-    });
-  function shortcut(code: string) {
     if (code === "Escape") {
       settings(false);
       setShapesOpen(false);
-      askComposer.hidden = true;
+      ask.close();
       canvasBridge?.clearSelection();
       choose("arrow");
       return;
@@ -1222,7 +1162,7 @@ export function properties(
     if (code === "Delete" || code === "Backspace") {
       if (!pick && !history) {
         canvasBridge?.deleteSelected();
-        if (!askComposer.hidden) renderAskSummary();
+        ask.changed();
       }
       return;
     }
@@ -1247,7 +1187,22 @@ export function properties(
     )[code];
     if (name) choose(name);
   }
+  function clipboardShortcut(e: KeyboardEvent) {
+    if (
+      !pick || history || !selecting() || e.defaultPrevented || e.isComposing ||
+      e.repeat || e.altKey || e.shiftKey || !(e.ctrlKey || e.metaKey) ||
+      (e.code !== "KeyC" && e.code !== "KeyV") ||
+      (e.target as Element)?.closest?.("input,textarea,select,[contenteditable]") ||
+      (e.code === "KeyC" && window.getSelection()?.toString())
+    ) return false;
+    e.preventDefault();
+    e.stopPropagation();
+    dismiss();
+    clipboardAction(e.code === "KeyC");
+    return true;
+  }
   window.addEventListener("keydown", (e) => {
+    if (clipboardShortcut(e)) return;
     if (
       !e.repeat &&
       !e.altKey &&
@@ -1475,7 +1430,7 @@ export function properties(
           frame.contentWindow === e.source &&
           e.data.nonce === nonce &&
           typeof e.data.code === "string" &&
-          /^(Escape|Key[VHTFPROLAGS])$/.test(e.data.code)
+          /^(Escape|Key[VHTFPROLAGSM])$/.test(e.data.code)
         )
           shortcut(e.data.code);
       return;
@@ -1559,7 +1514,8 @@ export function properties(
         return;
       for (const [f, nonce] of frames)
         if (f.contentWindow === e.source && nonce === e.data.nonce) {
-          trees.set(f, list);
+          if (!f.dataset.rev) return;
+          trees.set(f, { list, revision: f.dataset.rev });
           if (f.parentElement?.dataset.id === id && !panel.hidden) showTree();
         }
       return;
@@ -1630,8 +1586,15 @@ export function properties(
         visible,
       };
       pick = selection;
+      repeated = !!repeat;
       group = [...prior, selection];
+      ask.changed();
       showTree();
+      // Keyboard events from the sandbox do not bubble to the editor.
+      if (document.activeElement === frame) {
+        panel.tabIndex = -1;
+        panel.focus({ preventScroll: true });
+      }
       if (group.length > 1) post(frame, { type: "group", items: prior });
       const token = epoch;
       apply.disabled = true;
@@ -1656,10 +1619,11 @@ export function properties(
         showCSS(styles);
         if (keepCode) tab("code");
         contextual(frame, e.data);
-        if (!askComposer.hidden) renderAskSummary();
+        ask.changed();
       });
     }
   });
+  const recentPhotos: Photo[] = [];
   function element(
     frame: HTMLIFrameElement,
     selection: Picked,
@@ -1697,7 +1661,7 @@ export function properties(
       const elements = group;
       share.onclick = () =>
         guard(async () => {
-          await saveSelection();
+          await ask.share();
           message("Группа сохранена для Codex");
         });
       apply.onclick = () =>
@@ -1775,7 +1739,7 @@ export function properties(
       warnings.append(make("p", "Общий исходник для нескольких рамок."));
     share.onclick = () =>
       guard(async () => {
-        await call("canvas_set_selection", { selection });
+        await ask.share({ selection });
         message("Выбор сохранён · напишите команду в чате Codex");
       });
     const send = (action: string, extra: Record<string, unknown> = {}) =>
@@ -1789,7 +1753,21 @@ export function properties(
           remember(result.undo);
         }),
       );
-    apply.onclick = () => send("edit", { ...patch, style });
+    apply.onclick = () => {
+      const invalid = fields.querySelector<HTMLInputElement>(
+        ":is(.layout-fields, #image-fields) input:invalid, #prop-flexGrow:invalid",
+      );
+      if (invalid) {
+        invalid.reportValidity();
+        return;
+      }
+      const insert = fields.querySelector<HTMLButtonElement>("#insert-photo:enabled");
+      if (insert && !Object.keys(patch).length && !Object.keys(style).length) {
+        insert.click();
+        return;
+      }
+      send("edit", { ...patch, style });
+    };
     function field(
       name: string,
       title: string,
@@ -1815,6 +1793,15 @@ export function properties(
       );
       const e = label.lastElementChild as HTMLInputElement;
       if (e.type === "number") e.step = "any";
+      if (["gap", "rowGap", "columnGap", "flexGrow", "flexShrink"].includes(name)) {
+        e.min = "0";
+        e.max = name.startsWith("flex") ? "100" : "5000";
+      }
+      if (name === "order") {
+        e.min = "-999";
+        e.max = "999";
+        e.step = "1";
+      }
       if (
         [
           "width",
@@ -1824,6 +1811,8 @@ export function properties(
           "padding",
           "borderRadius",
           "gap",
+          "rowGap",
+          "columnGap",
           "margin",
           "borderWidth",
           "fontSize",
@@ -1834,7 +1823,7 @@ export function properties(
         label.classList.add("px-field");
       if (name === "opacity") e.step = ".05";
       e.oninput = () => {
-        if (!e.value) return;
+        if (!e.value || !e.validity.valid) return;
         const v = options || type === "color" ? e.value : Number(e.value);
         style[name] = v;
         post(frame, {
@@ -1842,7 +1831,7 @@ export function properties(
           style: {
             [name]:
               typeof v === "number" &&
-              !["opacity", "fontWeight", "flexGrow"].includes(name)
+              !["opacity", "fontWeight", "flexGrow", "flexShrink", "order"].includes(name)
                 ? v + "px"
                 : v,
           },
@@ -1887,80 +1876,23 @@ export function properties(
         ]),
       );
     }
-    const container = [
-      "section",
-      "div",
-      "header",
-      "main",
-      "footer",
-      "article",
-      "aside",
-      "nav",
-      "figure",
-      "form",
-    ].includes(tag);
-    if (tag === "img" || container) {
-      heading(tag === "img" ? "Фотография" : "Добавить в контейнер");
-      row(input("alt", "Описание фото", hint.alt ?? "", "text"));
-      const alt = get<HTMLInputElement>("prop-alt");
-      if (tag === "img") alt.oninput = () => (patch.alt = alt.value);
-      const file = make("input");
-      file.id = "photo";
-      file.type = "file";
-      file.accept = "image/jpeg,image/png,image/webp";
-      file.onchange = () =>
-        guard(async () => {
-          const epochBefore = epoch;
-          apply.disabled = true;
-          try {
-            const image = await photo(file.files![0]);
-            if (epochBefore !== epoch) return;
-            patch.image = image;
-            if (tag === "img") post(frame, { type: "photo", image });
-            message("Фото подготовлено · подтвердите изменение");
-          } finally {
-            if (epochBefore === epoch) apply.disabled = false;
-          }
-        });
-      row(file);
-      if (container) {
-        row(
-          button("+ Фото", () =>
-            send("insertPhoto", { image: patch.image, alt: alt.value }),
-          ),
-          button("+ Текст", () => send("insertText")),
-          button("+ Кнопка", () => send("insertButton")),
-        );
-      } else {
-        row(
-          field("objectFit", "Кадрирование", [
-            "cover",
-            "contain",
-            "fill",
-            "none",
-          ]),
-        );
-        const [x, y] = styles.objectPosition.split(" ");
-        row(
-          input("fx", "Фокус X %", parseInt(x) || 0),
-          input("fy", "Фокус Y %", parseInt(y) || 0),
-        );
-        for (const k of ["fx", "fy"])
-          get("prop-" + k).oninput = () => {
-            style.objectPosition =
-              get<HTMLInputElement>("prop-fx").value +
-              "% " +
-              get<HTMLInputElement>("prop-fy").value +
-              "%";
-            post(frame, {
-              type: "preview",
-              style: { objectPosition: style.objectPosition },
-            });
-          };
-      }
-    }
     const rest = Array.from(fields.children).slice(1);
     for (const el of rest) el.remove();
+    const container = isContainer(tag) && !["ul", "ol", "menu"].includes(tag);
+    if (tag === "img" || container) {
+      const photoFields = imageFields({
+        insert: container, styles, alt: styles.imageAlt ?? hint.alt ?? "",
+        recent: recentPhotos, apply, input, button, message, send,
+        active: () => pick === selection && frame.dataset.rev === selection.previewRevision,
+        preview: (data) => post(frame, { ...data, key: selection.key }),
+        edit: (attributes, values) => {
+          Object.assign(patch, attributes);
+          Object.assign(style, values);
+        },
+      });
+      if (container) rest.unshift(photoFields);
+      else fields.append(photoFields);
+    }
     function size(axis: "width" | "height", title: string) {
       const label = field(axis, title),
         num = label.lastElementChild as HTMLInputElement,
@@ -2014,10 +1946,11 @@ export function properties(
         "sticky",
       ]),
     );
-    row(field("flexGrow", "Рост"));
+    if (!["flex", "inline-flex", "grid", "inline-grid"].includes(styles.parentDisplay))
+      row(field("flexGrow", "Рост"));
     sizeMore.append(field("minWidth", "Мин. ширина"));
     fields.append(sizeMore);
-    const layoutMore = expandable("Компоновка");
+    heading("Компоновка");
     row(
       field("display", "Режим", [
         "block",
@@ -2025,6 +1958,7 @@ export function properties(
         "grid",
         "inline-block",
         "inline-flex",
+        "inline-grid",
         "inline",
       ]),
     );
@@ -2080,39 +2014,9 @@ export function properties(
       ["Верх", "Справа", "Низ", "Слева"],
       true,
     );
-    if (container) {
-      if (["grid", "inline-flex", "flex"].includes(styles.display))
-        row(field("gap", "Интервал"));
-      if (["flex", "inline-flex", "grid"].includes(styles.display))
-        row(
-          field("alignItems", "Поперёк", [
-            "stretch",
-            "center",
-            "flex-start",
-            "flex-end",
-          ]),
-        );
-    }
-    if (!get("prop-gap")) layoutMore.append(field("gap", "Интервал"));
-    layoutMore.append(
-      field("flexDirection", "Направление", ["row", "column"]),
-      field("justifyContent", "По оси", [
-        "flex-start",
-        "center",
-        "flex-end",
-        "space-between",
-      ]),
+    layoutFields(fields, styles, style, field, input, (values) =>
+      post(frame, { type: "preview", style: values }),
     );
-    if (!get("prop-alignItems"))
-      layoutMore.append(
-        field("alignItems", "Поперёк", [
-          "stretch",
-          "center",
-          "flex-start",
-          "flex-end",
-        ]),
-      );
-    fields.append(layoutMore);
     const appearanceMore = expandable("Оформление");
     function swatch(key: string, title: string) {
       const label = field(key, title, undefined, "color"),
@@ -2270,18 +2174,6 @@ export function properties(
       ]),
       field("margin", "Внешний отступ"),
     );
-    if (container) {
-      const columns = input("columns", "Столбцы Grid", 2),
-        count = columns.lastElementChild as HTMLInputElement;
-      count.oninput = () => {
-        style.gridTemplateColumns = "repeat(" + count.value + ", 1fr)";
-        post(frame, {
-          type: "preview",
-          style: { gridTemplateColumns: style.gridTemplateColumns },
-        });
-      };
-      extra.append(columns);
-    }
     fold("Дополнительно", [extra]);
     if (rest.length) {
       fields.append(...rest);
