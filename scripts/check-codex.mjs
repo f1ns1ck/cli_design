@@ -1,6 +1,9 @@
 import { spawn } from "node:child_process";
 import { createInterface } from "node:readline";
 import assert from "node:assert/strict";
+import { readFileSync, realpathSync } from "node:fs";
+
+const { version } = JSON.parse(readFileSync("plugin/.codex-plugin/plugin.json", "utf8"));
 
 const child = spawn(process.argv[2] || "codex", ["app-server"], {
   windowsHide: true,
@@ -37,6 +40,28 @@ try {
     cwd: process.cwd(),
   });
   const target = { threadId: thread.id, server: "design-canvas" };
+  const inventory = await request("mcpServerStatus/list", {
+    threadId: thread.id,
+    serverName: target.server,
+  });
+  const plugin = inventory.data.find((item) => item.name === target.server);
+  const tools = plugin?.tools;
+  assert.ok(tools?.canvas_open, "The design-canvas server is unavailable");
+  // Codex may append plugin attribution after the server's tool description.
+  const binding = tools.canvas_open.description.split("Workspace: ")[1];
+  const root = realpathSync(".");
+  assert.ok(binding === root || binding?.startsWith(root + ". "), "Wrong canvas workspace");
+  assert.equal(plugin.serverInfo?.version, version, "Wrong canvas server version");
+  const meta = tools.canvas_open._meta;
+  assert.ok(meta["openai/ui"].entrypoints.some((entry) => entry.type === "thread"));
+  const uri = meta.ui.resourceUri;
+  assert.equal(uri, "ui://design-canvas/app.html");
+  const resource = await request("mcpServer/resource/read", { ...target, uri });
+  const ui = resource.contents.find((item) => item.uri === uri);
+  assert.equal(ui?.mimeType, "text/html;profile=mcp-app");
+  assert.ok(ui.text === readFileSync("plugin/dist/app.html", "utf8"), "Wrong canvas UI build");
+  assert.equal(ui._meta["openai/ui"].preferredDisplayMode, "fullscreen");
+  assert.deepEqual(ui._meta.ui.csp, { resourceDomains: [], connectDomains: [], frameDomains: [] });
   const skills = await request("skills/list", {
     cwds: [process.cwd()],
     forceReload: true,
@@ -76,14 +101,19 @@ try {
     previews.length,
     result.structuredContent.layout.boards.filter((b) => b.entry).length,
   );
-  const inventory = await request("mcpServerStatus/list", {
-    threadId: thread.id,
-    serverName: target.server,
-  });
-  const tools = inventory.data.find(
-    (item) => item.name === target.server,
-  )?.tools;
   for (const name of [
+    "canvas_create_project",
+    "canvas_set_brief",
+    "canvas_get_state",
+    "canvas_add_artboard",
+    "canvas_update_artboard",
+    "canvas_get_preview",
+    "canvas_inspect",
+    "canvas_set_selection",
+    "canvas_get_comments",
+    "canvas_add_comment",
+    "canvas_resolve_comment",
+    "canvas_generate_variants",
     "canvas_list_projects",
     "canvas_duplicate_project",
     "canvas_rename_project",
@@ -119,15 +149,16 @@ try {
     });
     const image = shot.content.find((i) => i.type === "image");
     assert.equal(image?.mimeType, "image/png");
-    console.log("MCP PNG", Buffer.from(image.data, "base64").length);
+    const png = Buffer.from(image.data, "base64");
+    assert.equal(png.toString("hex", 0, 8), "89504e470d0a1a0a");
+    assert.equal(png.readUInt32BE(16), board.w);
+    assert.equal(png.readUInt32BE(20), board.h);
+    console.log("MCP PNG", board.w, board.h, png.length);
   }
-  const uri = tools.canvas_open._meta.ui.resourceUri;
-  const resource = await request("mcpServer/resource/read", { ...target, uri });
-  assert.equal(resource.contents[0].mimeType, "text/html;profile=mcp-app");
   console.log(
-    Object.keys(tools),
+    `Canvas ${version}, ${Object.keys(tools).length} tools, thread entrypoint, preferred ${ui._meta["openai/ui"].preferredDisplayMode}`,
     uri,
-    resource.contents[0].text.length,
+    ui.text.length,
     ping.structuredContent.revision,
   );
   assert.ok(

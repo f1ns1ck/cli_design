@@ -11,6 +11,7 @@ import {
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
+import { CallToolResultSchema } from "@modelcontextprotocol/sdk/types.js";
 import { StdioClientTransport } from "@modelcontextprotocol/sdk/client/stdio.js";
 import { initial, uri } from "../packages/contracts";
 let root: string, client: Client;
@@ -45,6 +46,13 @@ it("lists a real MCP app and isolated fixtures", async () => {
   expect((await client.listResources()).resources[0].uri).toBe(uri);
   const data = (await client.readResource({ uri })).contents[0];
   expect(data.mimeType).toBe("text/html;profile=mcp-app");
+  expect(data._meta).toMatchObject({
+    "openai/ui": {
+      availableDisplayModes: ["inline", "fullscreen"],
+      preferredDisplayMode: "fullscreen",
+    },
+    ui: { csp: { connectDomains: [], resourceDomains: [], frameDomains: [] } },
+  });
   if (!("text" in data)) throw Error("missing UI");
   expect(data.text).toContain("allow-scripts");
   expect(data.text).not.toContain("allow-same-origin");
@@ -276,6 +284,41 @@ it("isolates variants, edits tokens with checksums and restores shared CSS", asy
     ).items[1].value,
   ).toBe("12px");
 });
+it("binds the starter boards once and exposes the linked screens to text-only clients", async () => {
+  const rootProject = join(root, ".design-canvas/projects/nexus");
+  await cp("examples/nexus/src", join(rootProject, "src"), { recursive: true });
+  const original = (await call("canvas_open")).structuredContent as typeof initial;
+  const layout = structuredClone(original.layout);
+  layout.camera = { x: 83, y: 22, zoom: 0.35 };
+  layout.boards[0].x = -188;
+  let revision = original.revision;
+  const write = async (name: string, args: object) => {
+    const response = await call(name, { expectedRevision: revision, ...args });
+    expect(response.isError).toBeFalsy();
+    revision = (response.structuredContent as typeof initial).revision;
+  };
+  await write("canvas_set_layout", { layout });
+  for (const [artboardId, page] of [["home", "Home"], ["pricing", "Pricing"]])
+    await write("canvas_update_artboard", { artboardId, patch: { entry: `src/pages/${page}.tsx` } });
+  await write("canvas_add_artboard", { artboard: {
+    id: "dashboard", entry: "src/pages/Dashboard.tsx", x: -188, y: 880, w: 1020, h: 743,
+  }});
+  await write("canvas_add_artboard", { artboard: {
+    id: "home-mobile", entry: "src/pages/Home.tsx", x: 1080, y: 880, w: 390, h: 844,
+  }});
+  const result = CallToolResultSchema.parse(await call("canvas_get_state"));
+  const data = result.structuredContent as typeof initial;
+  expect(data.layout.camera).toEqual(layout.camera);
+  expect(data.layout.boards.slice(0, 2)).toMatchObject(layout.boards);
+  if (result.content[0].type !== "text") throw Error("Missing text state");
+  const summary = JSON.parse(result.content[0].text);
+  expect(summary).toMatchObject({ projectId: "nexus", revision, brief: original.brief, boards: data.layout.boards });
+  expect(summary.previews.map((p: {id: string}) => p.id)).toEqual(["home", "pricing", "dashboard", "home-mobile"]);
+  expect(summary.previews[0].revision).toBeTruthy();
+  expect(summary.previews[3].revision).toBe(summary.previews[0].revision);
+  expect(summary.previews).not.toContainEqual(expect.objectContaining({ error: expect.any(String) }));
+});
+
 it("rejects junction at the project boundary", async () => {
   const path = join(root, ".design-canvas");
   await rename(path, path + "-old");

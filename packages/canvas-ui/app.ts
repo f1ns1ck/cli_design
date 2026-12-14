@@ -5,8 +5,13 @@ import { App } from "@modelcontextprotocol/ext-apps";
 import type { Project } from "../contracts";
 import { fixture } from "../preview-runtime/fixtures";
 import { installGallery } from "./gallery";
+import { version } from "../../package.json";
+import { sendToChat, updateContext } from "./chat";
 
-const app = new App({ name: "AI Design Canvas", version: "0.6.0" });
+const app = new App(
+  { name: "AI Design Canvas", version },
+  { availableDisplayModes: ["inline", "fullscreen"] },
+);
 const el = <T extends HTMLElement = HTMLElement>(id: string) =>
   document.getElementById(id) as T;
 const world = el("world"),
@@ -60,14 +65,15 @@ function add(id: string, title: string) {
 }
 let pending: Layout | undefined,
   timer: number | undefined,
-  writing = false;
+  writing: Promise<void> | undefined,
+  closing = false;
 function schedule(layout: Layout) {
   el("empty-project").hidden = !!(
     layout.boards.length || layout.annotations?.length
   );
   pending = layout;
   window.clearTimeout(timer);
-  timer = window.setTimeout(() => flush(), 320);
+  if (!closing) timer = window.setTimeout(() => flush(), 320);
 }
 import { properties } from "./properties";
 function probeBoard(boardId: string, x: number, y: number) {
@@ -95,7 +101,7 @@ const editor = properties(
     if (dirty) throw Error("Сначала сохраните бриф");
     if (writing || ping.disabled || canvas.busy())
       throw Error("Дождитесь сохранения");
-    save.disabled = ping.disabled = true;
+    save.disabled = ping.disabled = send.disabled = true;
     try {
       await flush(true);
       if (!current) throw Error("Нет проекта");
@@ -103,6 +109,7 @@ const editor = properties(
       show(await call("canvas_ping"));
     } finally {
       save.disabled = ping.disabled = false;
+      send.disabled = dirty || !current?.revision;
     }
   },
   async () => {
@@ -117,15 +124,23 @@ const editor = properties(
   },
 );
 async function flush(strict = false) {
-  if (!pending || !current || writing) return;
-  writing = true;
-  const layout = pending;
-  pending = undefined;
+  if (!writing && pending && current) {
+    const layout = pending;
+    pending = undefined;
+    writing = saveLayout(current, layout);
+  }
   try {
-    const previous = current.layout;
+    await writing;
+  } catch (error) {
+    if (strict) throw error;
+  }
+}
+async function saveLayout(project: Project, layout: Layout) {
+  try {
+    const previous = project.layout;
     current = await call("canvas_set_layout", {
       layout,
-      expectedRevision: current.revision,
+      expectedRevision: project.revision,
     });
     if (
       JSON.stringify([previous.boards, previous.annotations ?? []]) !==
@@ -136,15 +151,27 @@ async function flush(strict = false) {
     if (!dirty) status.textContent = "Холст сохранён · v" + current.revision;
   } catch (error) {
     pending = undefined;
-    canvas.load(current.layout);
+    canvas.load(project.layout);
     status.textContent =
       String(error) + " · Не сохранено. Обновите холст через Ping";
-    if (strict) throw error;
+    throw error;
   } finally {
-    writing = false;
+    writing = undefined;
     if (pending) schedule(pending);
   }
 }
+app.onteardown = async () => {
+  closing = true;
+  window.clearTimeout(timer);
+  try {
+    await writing;
+    await flush(true);
+    return {};
+  } catch (error) {
+    closing = false;
+    throw error;
+  }
+};
 let session = 0;
 function show(data: Project) {
   if (current && current.id !== data.id) {
@@ -185,7 +212,7 @@ function show(data: Project) {
     data.revision +
     " · " +
     (app.getHostVersion()?.name ?? "MCP");
-  send.disabled = data.revision === 0;
+  send.disabled = ping.disabled || !data.revision;
 }
 app.ontoolresult = (result) => {
   if (!result.structuredContent || !result.structuredContent.layout) {
@@ -197,7 +224,9 @@ app.ontoolresult = (result) => {
       "Завершите текущую правку и откройте проект через галерею.";
     return;
   }
-  show(result.structuredContent as Project);
+  const opened = result.structuredContent as Project;
+  if (current?.id === opened.id && opened.revision < current.revision) return;
+  show(opened);
 };
 el("empty-brief").onclick = () => el("menu").click();
 el("empty-import").onclick = () => el("studio-open").click();
@@ -238,11 +267,11 @@ async function call(name: string, args: Record<string, unknown> = {}) {
   return response.structuredContent as Project & { pong?: boolean };
 }
 async function run(fn: () => Promise<void>) {
-  if (writing) {
+  if (writing || ping.disabled) {
     status.textContent = "Сохранение расположения…";
     return;
   }
-  save.disabled = ping.disabled = true;
+  save.disabled = ping.disabled = send.disabled = true;
   try {
     await flush(true);
     await fn();
@@ -250,8 +279,10 @@ async function run(fn: () => Promise<void>) {
     status.textContent = String(e);
   } finally {
     save.disabled = ping.disabled = false;
+    send.disabled = dirty || !current?.revision;
   }
 }
+const continuation = (id: string) => `Напишите «Продолжай проект ${id}» в чате`;
 ping.onclick = () =>
   run(async () => {
     const data = await call("canvas_ping");
@@ -273,32 +304,23 @@ save.onclick = () =>
     });
     show(data);
     status.textContent =
-      "Бриф сохранён · v" +
-      data.revision +
-      (send.hidden ? " · Напишите «Продолжай» в чате" : "");
-    if (app.getHostCapabilities()?.updateModelContext)
-      await app
-        .updateModelContext({
-          content: [{ type: "text", text: JSON.stringify(data.brief) }],
-        })
-        .catch(() => {
-          status.textContent += " · Контекст не передан";
-        });
+      `Бриф сохранён · v${data.revision}` +
+      (send.hidden ? " · " + continuation(data.id) : "");
+    const updated = await updateContext(app, {
+      projectId: data.id,
+      revision: data.revision,
+      brief: data.brief,
+    });
+    if (updated === false) status.textContent += " · Контекст не передан";
   });
 send.onclick = () =>
   run(async () => {
-    const result = await app.sendMessage({
-      role: "user",
-      content: [
-        {
-          type: "text",
-          text: "Продолжи проект " + current?.id + " по сохранённому брифу.",
-        },
-      ],
-    });
-    status.textContent = result.isError
-      ? "Напишите «Продолжай» в чате"
-      : "Хост принял запрос";
+    if (!current || dirty) throw Error("Сначала сохраните бриф");
+    const sent = await sendToChat(
+      app,
+      `Продолжи проект ${current.id} по сохранённому брифу.`,
+    );
+    status.textContent = sent ? "Хост принял запрос" : continuation(current.id);
   });
 type State = Project & {
   previews: { id: string; revision?: string; error?: string }[];
@@ -375,6 +397,7 @@ let delay = 900;
 async function poll() {
   try {
     if (
+      !closing &&
       !document.hidden &&
       !el<HTMLDialogElement>("gallery").open &&
       !ping.disabled &&
@@ -406,15 +429,32 @@ async function poll() {
     delay = Math.min(12000, delay * 2);
     status.textContent = "Ошибка обновления · " + String(e);
   } finally {
-    setTimeout(poll, delay);
+    if (!closing) setTimeout(poll, delay);
   }
 }
+function describeHost() {
+  const caps = app.getHostCapabilities();
+  const host = app.getHostVersion();
+  el("host-info").textContent = [
+    `Canvas ${version}`,
+    host?.name,
+    app.getHostContext()?.displayMode,
+    caps?.serverTools ? "MCP" : "нет связи с MCP",
+    caps?.message?.text ? "отправка в чат" : "ручная отправка",
+    caps?.updateModelContext?.text ? "контекст доступен" : "без контекста",
+  ]
+    .filter(Boolean)
+    .join(" · ");
+}
+app.onhostcontextchanged = describeHost;
 app
   .connect()
   .then(() => {
     const caps = app.getHostCapabilities();
-    send.hidden = !caps?.message;
+    describeHost();
+    send.hidden = !caps?.message?.text || !caps.serverTools;
     save.disabled = ping.disabled = !caps?.serverTools;
+    send.disabled = dirty || !current?.revision;
     setTimeout(poll, 100);
   })
   .catch((e) => {

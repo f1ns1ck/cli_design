@@ -6,12 +6,13 @@ import { readFile } from "node:fs/promises";
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { StdioClientTransport } from "@modelcontextprotocol/sdk/client/stdio.js";
 import { resolve } from "node:path";
+import { version } from "../package.json";
 
 async function main() {
   const dist = __dirname;
   const host = await readFile(resolve(dist, "host.js"), "utf8");
 
-  const client = new Client({ name: "canvas-local", version: "0.6.0" });
+  const client = new Client({ name: "canvas-local", version });
   await client.connect(
     new StdioClientTransport({
       command: process.execPath,
@@ -97,6 +98,9 @@ async function main() {
           "canvas_edit_element",
           "canvas_edit_elements",
           "canvas_set_selection",
+          "canvas_get_comments",
+          "canvas_add_comment",
+          "canvas_resolve_comment",
           "canvas_snapshot",
           "canvas_restore",
           "canvas_export",

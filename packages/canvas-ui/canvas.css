@@ -639,6 +639,12 @@ summary span {
   overflow: auto;
   z-index: 6;
 }
+#host-info {
+  display: block;
+  margin: 0 12px 8px;
+  color: var(--muted);
+  overflow-wrap: anywhere;
+}
 .row {
   flex-wrap: wrap;
   margin-top: 12px;

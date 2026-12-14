@@ -1,6 +1,6 @@
 # AI Design Canvas for Codex — техническое задание v2
 
-**Статус на 14 декабря 2026 года.** В версии 0.6.0 реализованы P5.5 и P6. [Встроенный браузер (Gate B)](docs/host-compatibility.md) проверен на раннем прототипе. Автоматическое открытие нативной панели и полный сценарий из чата ещё требуют проверки. Этот план заменяет прежний план портирования Open CoDesign.
+**Статус на 14 декабря 2026 года.** В версии 0.6.0 реализованы P5.5 и P6. Для 0.6.1 собран Windows ZIP и проверено обновление с 0.6.0. [Отчёт A01–A13](docs/host-compatibility.md) включает проверки через Codex `app-server` и Chromium. Автоматическое открытие нативной вкладки справа, работа с чатом в окне Desktop и полный перезапуск клиента требуют проверки. Gate B подтверждён во встроенном браузере раннего прототипа. Этот план заменяет прежний план портирования Open CoDesign.
 
 ## 0. Цель и обязательные ограничения
 
@@ -295,11 +295,12 @@ canvas_snapshot(label="Updated CTA")
 
 ## 11. Roadmap — конкретные вертикальные срезы
 
-Отметки опираются на [архитектурные решения](docs/architecture.md), [проверку сборки и обновлений](docs/p2.md), [приёмку Windows](docs/p4.md) и прогоны 0.5.5. На 0.5.5 прошёл 31 тест Vitest. Сценарий `navigation` проверил установленную копию в Chromium на отдельном Nexus. `pnpm test:release` подтвердил установку и повторную установку ZIP с сохранением правок в отдельном профиле.
+Отметки опираются на [архитектурные решения](docs/architecture.md), [проверку сборки и обновлений](docs/p2.md), [приёмку Windows](docs/p4.md) и [результаты 0.6.1](docs/host-compatibility.md). Прошли 113 тестов Vitest. `pnpm test:codex` проверяет MCP и UI на отдельных профилях, `pnpm test:release 0.6.0` проверяет установку и обновление ZIP с сохранением правок.
 
 ### P0. Host integration (blocking)
 - [x] Новый repo, git, minimal manifest и MCP server.
 - [x] Открывающаяся панель с mock grid/frames, кнопкой MCP и brief через Gate B.
+- [x] Проверить `thread` и `fullscreen` в метаданных, доставку контекста, сообщения, отказ и сохранение камеры при закрытии на тестовом хосте MCP Apps.
 - [ ] Зафиксировать поддержку right panel, persistence, host messaging и sandbox.
 - [x] Документировать Gate A/B/C. Не переходить к большому рефакторингу до результата.
 
@@ -314,12 +315,14 @@ canvas_snapshot(label="Updated CTA")
 ### P2. Agent-native generation
 - [x] Design Skill, brief form, workspace storage, MCP CRUD.
 - [x] React bundling, watcher, preview revisions, diagnostics.
+- [x] В пустом проекте проверить регистрацию четырёх рамок с общими исходниками и чтение брифа через `app-server`.
 - [ ] Codex из обычного чата создаёт Home/Pricing/Dashboard, один дизайн-вариант; все страницы появляются на общем холсте.
 - [x] Добавить responsive artboard той же страницы, общий CSS/tokens.
 - [x] Тест: редактирование одного исходника отражается в привязанных artboards, камера не сбрасывается.
 
 ### P3. Inspect + iteration
 - [x] Selection/Preview toggle, stable ids, highlight overlay, get_selection.
+- [x] Исправить передачу запроса Ask Codex через Gate B, проверить комментарии, привязку проекта и отклонение правки после смены выделения.
 - [ ] Native chat follow-up «Сделай эту кнопку крупнее» меняет нужный источник.
 - [x] Snapshot/restore, duplicate artboard, export source ZIP.
 - [x] Автономный HTML для поддерживаемых TSX-страниц и статических переходов между ними.

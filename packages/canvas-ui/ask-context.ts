@@ -61,7 +61,8 @@ export function askPrompt(project: Project, target: Target, note: string, commen
   if (!("boardIds" in s)) {
     const board = "elements" in s ? s.elements[0].artboardId : s.artboardId;
     lines.push(`Проверь сохранённый вид через canvas_get_screenshot для ${board}.`);
-    if ("elements" in s) lines.push("Для общей правки группы используй canvas_edit_elements.");
+    const tool = "elements" in s ? "canvas_edit_elements" : "canvas_edit_element";
+    lines.push(`Для правки через ${tool} передай expectedSelectionHash из selectionHash и expectedRevision из revision свежего ответа canvas_get_selection.`);
   }
   const matches = relevant(s, comments);
   const priority = matches.findIndex((c) => c.id === recalledId);

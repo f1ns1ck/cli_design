@@ -13,6 +13,7 @@ import {
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { install, withCanvas, withServer } from "./codex-workflow-host.mjs";
+import { checkTeardown } from "./test-codex-teardown.mjs";
 
 const projectId = "workflow";
 const brief = {
@@ -130,7 +131,7 @@ async function workflow(host, server) {
     assert.ok(await field("send").isHidden());
     await field("save").click();
     await field("status")
-      .filter({ hasText: "Продолжай" })
+      .filter({ hasText: `Продолжай проект ${projectId}` })
       .waitFor({ state: "attached" });
     assert.ok(uiCalls.has("canvas_set_brief"));
     await field("menu").click();
@@ -190,10 +191,11 @@ async function workflow(host, server) {
       .filter({ hasText: "Выбор сохранён" })
       .waitFor({ state: "attached" });
     assert.ok(uiCalls.has("canvas_set_selection"));
-    const { selection, hint, stale, revision } = await tool(
+    const { selection, selectionHash, hint, stale, revision } = await tool(
       "canvas_get_selection",
     );
     assert.equal(stale, false);
+    assert.ok(selectionHash);
     assert.equal(selection.artboardId, "home");
     assert.equal(selection.previewRevision, revisions.home);
     assert.equal(hint.path, boards[0].entry);
@@ -215,6 +217,7 @@ async function workflow(host, server) {
     };
     const result = await tool("canvas_edit_element", {
       selection,
+      expectedSelectionHash: selectionHash,
       expectedRevision: revision,
       change,
     });
@@ -306,6 +309,82 @@ async function workflow(host, server) {
   });
 }
 
+async function checkMessaging(host, server) {
+  const contexts = [], messages = [];
+  let delivery = "accept";
+  const chat = {
+    async onupdatemodelcontext({ content }) {
+      contexts.push(JSON.parse(content[0].text));
+      return {};
+    },
+    async onmessage({ role, content }) {
+      messages.push({ role, text: content[0].text });
+      if (delivery === "error") throw Error("Test host unavailable");
+      return { isError: delivery === "reject" };
+    },
+  };
+  return withCanvas(host, server, projectId, async (view) => {
+    const { ui, bridge } = view;
+    const field = (selector) => ui.locator("#" + selector);
+    const waitStatus = (text) => field("status").filter({ hasText: text }).waitFor({ state: "attached" });
+    await field("isolation").filter({ hasText: "4 / 4" }).waitFor({ state: "attached" });
+    await field("menu").click();
+    assert.match(await field("host-info").innerText(), /fullscreen.*отправка в чат.*контекст доступен/);
+    await field("ping").click();
+    await waitStatus("Pong");
+    const original = await server.call("canvas_open", { projectId });
+    const task = "Проверить главную страницу";
+    await field("prompt").fill(task);
+    assert.ok(await field("send").isDisabled());
+    await field("save").click();
+    await field("save:enabled").waitFor();
+    assert.deepEqual(contexts, [{
+      projectId, revision: original.structuredContent.revision + 1,
+      brief: { ...brief, prompt: task },
+    }]);
+    assert.equal(messages.length, 0);
+    await bridge.sendToolResult(original);
+    await field("send").click();
+    await waitStatus("Хост принял запрос");
+    assert.equal(await field("prompt").inputValue(), task);
+    assert.deepEqual(messages, [{ role: "user", text: `Продолжи проект ${projectId} по сохранённому брифу.` }]);
+    delivery = "error";
+    await field("send").click();
+    await waitStatus(`Продолжай проект ${projectId}`);
+    await field("menu").click();
+    await ui.frameLocator('[data-id="home"] iframe').locator('[data-design-id="home-demo"]').click();
+    await field("share").click();
+    await waitStatus("Выбор сохранён");
+    const shared = await tools(server.call)("canvas_get_selection");
+    assert.deepEqual(contexts.at(-1), { projectId, selection: shared.selection });
+    assert.equal(messages.length, 2);
+    await field("ask").click();
+    const request = "Сделай эту кнопку крупнее";
+    await field("ask-note").fill(request);
+    delivery = "reject";
+    await field("ask-submit").click();
+    await field("ask-fallback").waitFor();
+    const draft = await field("ask-fallback").inputValue();
+    assert.ok(draft.includes(request) && draft.includes(`projectId=${projectId}`));
+    assert.equal(await field("ask-note").inputValue(), request);
+    assert.equal(messages.length, 3);
+    delivery = "accept";
+    await field("ask-submit").click();
+    await field("ask-composer").waitFor({ state: "hidden" });
+    assert.equal(messages.length, 4);
+    assert.deepEqual(messages.at(-1), { role: "user", text: draft });
+    assert.deepEqual(JSON.parse(draft.split("\n").at(-1)).selection, shared.selection);
+    await field("close").click();
+    await checkTeardown(view, server.call, projectId);
+    return {
+      host: "Test SDK bridge with text messaging and context",
+      messages: "explicit only, accepted, rejected, transport error, manual fallback",
+      context: "brief and shared selection matched",
+      teardown: "pending zoom persisted",
+    };
+  }, chat);
+}
+
 assert.equal(process.platform, "win32", "Requires Codex Desktop for Windows");
 process.chdir(join(import.meta.dirname, ".."));
 const base = realpathSync(mkdtempSync(join(tmpdir(), "Холст Codex ")));
@@ -313,7 +392,8 @@ try {
   const host = install(base);
   console.log(host.versions);
   const saved = await withServer(host, (server) => workflow(host, server));
-  await withServer(host, async ({ call }) => {
+  const messaging = await withServer(host, async (server) => {
+    const { call } = server;
     const tool = tools(call);
     const state = await tool("canvas_get_state");
     assert.deepEqual(state, saved.finalState);
@@ -326,6 +406,7 @@ try {
     );
     const png = await tool("canvas_get_screenshot", { artboardId: "home" });
     assert.equal(sha256(png), saved.evidence.png.after);
+    return checkMessaging(host, server);
   });
   mkdirSync(".test-output", { recursive: true });
   const output = mkdtempSync(
@@ -334,10 +415,11 @@ try {
   const report = {
     versions: host.versions,
     ...saved.evidence,
+    messaging,
     restart: "app-server, project state, TSX and PNG matched",
     untested: [
       "Desktop panel and GUI restart",
-      "ui/message",
+      "Desktop ui/message and ui/update-model-context",
       "active chat and generation",
     ],
   };

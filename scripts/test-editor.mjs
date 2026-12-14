@@ -7,7 +7,7 @@ import { pathToFileURL } from "node:url";
 import { createInterface } from "node:readline";
 import assert from "node:assert/strict";
 const dir = await mkdtemp(join(tmpdir(), "Canvas P3 "));
-if (["projects", "layers", "layout"].includes(process.argv[4])) {
+if (["projects", "layers", "layout", "ask"].includes(process.argv[4])) {
   execFileSync(process.execPath, ["scripts/nexus.mjs", dir], {
     windowsHide: true,
   });
@@ -72,7 +72,9 @@ try {
     await click("fit");
     await ui.getByText("Холст сохранён", { exact: false }).waitFor();
     assert.ok(await field("panel").isHidden());
-    if (process.argv[4] === "layout") {
+    if (process.argv[4] === "ask") {
+      await testAsk({ page, ui, home, field, click, tool });
+    } else if (process.argv[4] === "layout") {
       await testLayout({ page, ui, home, field, click, file });
     } else if (process.argv[4] === "layers") {
       await testLayers({ page, ui, board, click, field, dir });
@@ -431,25 +433,27 @@ try {
       const handle = ui.locator('[data-id="home"] > .handle');
       await handle.waitFor();
       const corner = await handle.boundingBox();
+      const initialHome = (await tool("canvas_ping")).structuredContent.layout.boards.find((b) => b.id === "home");
       const resized = page.waitForResponse(
         (r) =>
           r.url().endsWith("/call") &&
           r.request().postDataJSON().name === "canvas_set_layout" &&
-          r.request().postDataJSON().arguments.layout.boards[0].w !== 960,
+          r.request().postDataJSON().arguments.layout.boards.find((b) => b.id === "home").w !== initialHome.w,
       );
       await page.mouse.move(corner.x + 5, corner.y + 5);
       await page.mouse.down();
       await page.mouse.move(corner.x + 15, corner.y + 5, { steps: 4 });
       await page.mouse.up();
-      await ui.getByText("Home · 960 × 701").waitFor({ state: "detached" });
       const resizedData = (await (await resized).json()).structuredContent;
-      assert.ok(resizedData.layout.boards[0].w > 960);
+      const resizedHome = resizedData.layout.boards.find((b) => b.id === "home");
+      assert.ok(resizedHome.w > initialHome.w);
+      assert.equal(resizedHome.h, initialHome.h);
       await ui
         .getByText("Холст сохранён · v" + resizedData.revision, { exact: true })
         .waitFor();
       await field("prop-w").fill("980");
       await click("apply");
-      await ui.getByText("Home · 980 × 701").waitFor();
+      await ui.getByText(`Home · 980 × ${initialHome.h}`).waitFor();
       await home.locator("h1").click({ position: { x: 40, y: 20 } });
       await field("prop-text").waitFor();
       await page.screenshot({ path: "docs/p3.png" });
@@ -490,7 +494,7 @@ try {
       await ui.getByText("↑ Родитель").click();
       await field("photo").setInputFiles("docs/p2.png");
       await ui.getByText("Фото подготовлено", { exact: false }).waitFor();
-      await ui.getByText("+ Фото").click();
+      await click("insert-photo");
       await home.locator("img").waitFor();
       assert.ok(await home.locator("img").evaluate((i) => i.naturalWidth > 0));
       await home.locator("img").click();
@@ -500,8 +504,11 @@ try {
       await field("prop-objectFit").selectOption("contain");
       await field("prop-fx").fill("30");
       await field("photo").setInputFiles("docs/p0.png");
-      await ui.getByText("Фото подготовлено", { exact: false }).waitFor();
+      await ui.locator("#recent-photos button").nth(1).waitFor();
       await click("apply");
+      await field("prop-w").waitFor();
+      // Only the inspected frame shows transient photo styles before saving.
+      await board("home-mobile").locator('img[alt="Фотография"]').waitFor();
       await home.locator('img[alt="Фотография"]').waitFor();
       assert.equal(
         await home
@@ -569,6 +576,48 @@ try {
   child.kill();
   await rm(dir, { recursive: true, force: true, maxRetries: 3 });
 }
+async function testAsk({ page, ui, home, field, click, tool }) {
+  const note = "Сохранить подпись кнопки";
+  const task = "Сделай эту кнопку крупнее";
+  const button = home.locator('[data-design-id="home-demo"]');
+  await button.click();
+  await field("share").waitFor();
+  await click("ask");
+  await field("comment-list").getByText("Нет открытых комментариев").waitFor();
+  await ui.locator("#comment-status:empty").waitFor({ state: "attached" });
+  assert.equal(await field("comment-status").textContent(), "");
+  assert.equal(await field("ask-submit").textContent(), "Подготовить для чата");
+  await field("ask-note").fill(note);
+  await click("comment-save");
+  const item = ui.locator("[data-comment-id]").filter({ hasText: note });
+  await item.waitFor();
+  const id = await item.getAttribute("data-comment-id");
+  await page.reload();
+  await button.waitFor();
+  await click("ask");
+  await item.locator('[data-action="recall"]').click();
+  await field("comment-return").waitFor();
+  await field("ask-note").fill(task);
+  await click("ask-submit");
+  await field("ask-fallback").waitFor();
+  const prompt = await field("ask-fallback").inputValue();
+  const context = JSON.parse(prompt.split("\n").at(-1));
+  const pick = (await tool("canvas_get_selection")).structuredContent;
+  assert.equal(pick.stale, false);
+  assert.equal(pick.hint.id, "home-demo");
+  assert.equal(pick.hint.path, "src/pages/Home.tsx");
+  assert.ok(prompt.includes(task) && prompt.includes("projectId=nexus"));
+  assert.deepEqual(context.selection, pick.selection);
+  assert.deepEqual(context.comments, [{ id, text: note }]);
+  assert.equal(context.recalledCommentId, id);
+  await item.locator('[data-action="resolve"]').click();
+  await field("comment-resolved").filter({ hasText: "(1)" }).waitFor();
+  assert.ok(await field("ask-fallback").isHidden());
+  const resolved = await tool("canvas_get_comments", { status: "resolved" });
+  assert.equal(resolved.structuredContent.comments[0].id, id);
+  console.log("PASS Ask Codex, persisted comment, recalled CTA, manual handoff and resolution");
+}
+
 async function testLayout({ page, ui, home, field, click, file }) {
   await page.setViewportSize({ width: 1280, height: 910 });
   const select = async () => {

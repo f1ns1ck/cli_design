@@ -231,9 +231,9 @@ export async function withServer({ bin, cwd, env, versions }, run) {
   }
 }
 
-// This SDK host supplies only serverTools. All app calls go through the same
-// Codex thread. No network listener, user browser profile or Desktop UI.
-export async function withCanvas({ env }, { call, resource }, projectId, run) {
+// UI tool calls use this Codex thread. Host messages terminate at the SDK
+// bridge in the test process. No network listener or Desktop UI.
+export async function withCanvas({ env }, { call, resource }, projectId, run, chat) {
   const cache = join(env.LOCALAPPDATA, "ms-playwright");
   const shell = globSync(
     "chromium_headless_shell-*/chrome-headless-shell-win64/chrome-headless-shell.exe",
@@ -248,8 +248,16 @@ export async function withCanvas({ env }, { call, resource }, projectId, run) {
   const bridge = new AppBridge(
     null,
     { name: "Workflow test", version: "1" },
-    { serverTools: {} },
+    {
+      serverTools: {},
+      ...(chat && { message: { text: {} }, updateModelContext: { text: {} } }),
+    },
+    { hostContext: { displayMode: chat ? "fullscreen" : "inline" } },
   );
+  if (chat) {
+    bridge.onmessage = chat.onmessage;
+    bridge.onupdatemodelcontext = chat.onupdatemodelcontext;
+  }
   try {
     const page = await browser.newPage({
       viewport: { width: 1080, height: 865 },
@@ -311,13 +319,14 @@ export async function withCanvas({ env }, { call, resource }, projectId, run) {
     } finally {
       clearTimeout(timeout);
     }
+    assert.deepEqual(bridge.getAppCapabilities()?.availableDisplayModes, ["inline", "fullscreen"]);
     await bridge.sendToolInput({ arguments: { projectId } });
     const { content, structuredContent } = await call("canvas_open", {
       projectId,
     });
     assert.equal(structuredContent?.id, projectId);
     await bridge.sendToolResult({ content, structuredContent });
-    return await run({ page, ui: page.frameLocator("iframe"), uiCalls });
+    return await run({ page, ui: page.frameLocator("iframe"), uiCalls, bridge });
   } finally {
     try {
       await bridge.close();

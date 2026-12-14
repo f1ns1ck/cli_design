@@ -1,5 +1,6 @@
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
+import { version } from "../../package.json";
 import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { StdioServerTransport } from "@modelcontextprotocol/sdk/server/stdio.js";
 import {
@@ -36,7 +37,7 @@ const previews = new Previews(
 const projectId = identifier.default("nexus");
 const storeFor = (id: string) => new Store(root, id);
 const dir = async (s: Store) => dirname(await s.path());
-const server = new McpServer({ name: "design-canvas", version: "0.6.0" });
+const server = new McpServer({ name: "design-canvas", version });
 const visibility: ("model" | "app")[] = ["model", "app"];
 const annotations = {
   readOnlyHint: true,
@@ -65,6 +66,7 @@ registerAppTool(
   server,
   "canvas_open",
   {
+    title: "AI Design Canvas",
     description:
       "Open the local AI Design Canvas for a project (default nexus). Workspace: " +
       root,
@@ -215,7 +217,19 @@ for (const force of [false, true]) {
       const s = storeFor(a.projectId),
         data = await s.read();
       const state = await previews.state(await dir(s), data, force);
-      return { ...reply(data), structuredContent: state };
+      // Some clients only show the agent content[]. Include enough information
+      // to continue the brief and bind existing frames without fetching bundles.
+      const summary = {
+        projectId: data.id,
+        revision: data.revision,
+        brief: data.brief,
+        boards: data.layout.boards,
+        previews: state.previews,
+      };
+      return {
+        content: [{ type: "text" as const, text: JSON.stringify(summary) }],
+        structuredContent: state,
+      };
     },
   );
 }
@@ -257,6 +271,10 @@ registerAppResource(server, "AI Design Canvas", uri, {}, async () => ({
       mimeType: RESOURCE_MIME_TYPE,
       text: readFileSync(join(__dirname, "app.html"), "utf8"),
       _meta: {
+        "openai/ui": {
+          availableDisplayModes: ["inline", "fullscreen"],
+          preferredDisplayMode: "fullscreen",
+        },
         ui: {
           csp: { resourceDomains: [], connectDomains: [], frameDomains: [] },
         },

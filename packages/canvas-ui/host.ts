@@ -1,4 +1,5 @@
 declare const sessionKey: string;
+import { version } from "../../package.json";
 import {
   AppBridge,
   PostMessageTransport,
@@ -22,7 +23,7 @@ async function main() {
   const html = await request("/ui", {});
   const bridge = new AppBridge(
     null,
-    { name: "Codex Browser", version: "0.6.0" },
+    { name: "Codex Browser", version },
     { serverTools: {} },
   );
   bridge.oncalltool = async ({ name, arguments: args }) => {

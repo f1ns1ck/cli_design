@@ -2,6 +2,7 @@ import type { App } from "@modelcontextprotocol/ext-apps";
 import type { Project } from "../contracts";
 import type { CanvasComment } from "../mcp-server/comments";
 import { askPrompt, hasTarget, relevant, summary, type Target } from "./ask-context";
+import { sendToChat, updateContext } from "./chat";
 
 type Options = {
   app?: App;
@@ -137,7 +138,7 @@ export function installAsk({ app, current, capture, message, call, transaction, 
   // Serialize the inspector, composer and recall writes. Capture the target at
   // the click, before waiting for pending layout or selection writes.
   let sharing: Promise<void> | undefined;
-  function share(t = capture(), check?: () => void) {
+  function share(t = capture(), check?: () => void, attach = false) {
     const projectId = current()!.id;
     sharing = (sharing ?? Promise.resolve()).catch(() => {}).then(async () => {
       if (current()?.id !== projectId) throw Error("Проект изменился");
@@ -146,6 +147,9 @@ export function installAsk({ app, current, capture, message, call, transaction, 
       else await flushLayout();
       if (current()?.id !== projectId) throw Error("Проект изменился");
       await call("canvas_set_selection", { projectId, selection: t.selection });
+      if (attach && current()?.id === projectId) {
+        await updateContext(app, { projectId, selection: t.selection });
+      }
     });
     return sharing;
   }
@@ -251,15 +255,11 @@ export function installAsk({ app, current, capture, message, call, transaction, 
     await share(selected, confirm);
     confirm();
     const text = askPrompt(project, selected, draft, latest, fromComment?.id);
-    const content = [{ type: "text" as const, text }];
-    if (send && app?.getHostCapabilities()?.updateModelContext) {
-      await app.updateModelContext({ content }).catch(() => {});
+    if (send && app?.getHostCapabilities()?.message?.text) {
+      await updateContext(app, { projectId: project.id, selection: selected.selection });
       confirm();
-    }
-    if (send && app?.getHostCapabilities()?.message) {
       const ticket = session;
-      const response = await app.sendMessage({ role: "user", content }).catch(() => undefined);
-      if (response && !response.isError) {
+      if (await sendToChat(app, text)) {
         if (!active(ticket)) return;
         if (note.value === draft) {
           note.value = "";
@@ -295,7 +295,7 @@ export function installAsk({ app, current, capture, message, call, transaction, 
     composer.hidden = false;
     list.inert = false;
     target = capture();
-    submit.textContent = app?.getHostCapabilities()?.message ? "Передать в Codex" : "Подготовить для чата";
+    submit.textContent = app?.getHostCapabilities()?.message?.text ? "Передать в Codex" : "Подготовить для чата";
     render();
     void refresh();
     if ("boardIds" in target.selection || !get("share").hidden)
@@ -323,5 +323,5 @@ export function installAsk({ app, current, capture, message, call, transaction, 
   get("stage").addEventListener("lostpointercapture", (e) => {
     if (!composer.contains(e.target as Node)) changed();
   });
-  return { changed, close, reset, share, refresh, sync };
+  return { changed, close, reset, share: (t?: Target) => share(t, undefined, true), refresh, sync };
 }

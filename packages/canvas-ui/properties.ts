@@ -1662,7 +1662,7 @@ export function properties(
       share.onclick = () =>
         guard(async () => {
           await ask.share();
-          message("Группа сохранена для Codex");
+          message(`Группа сохранена для Codex · проект ${current()!.id}`);
         });
       apply.onclick = () =>
         guard(() =>
@@ -1740,7 +1740,7 @@ export function properties(
     share.onclick = () =>
       guard(async () => {
         await ask.share({ selection });
-        message("Выбор сохранён · напишите команду в чате Codex");
+        message(`Выбор сохранён · укажите проект ${current()!.id} в чате Codex`);
       });
     const send = (action: string, extra: Record<string, unknown> = {}) =>
       guard(() =>
