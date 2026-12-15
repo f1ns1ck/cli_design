@@ -6,6 +6,32 @@ import { cp, mkdtemp, writeFile, rm, symlink, rename } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
+it("keeps CSS references to SVG definitions in the current artboard", async () => {
+  const root = await mkdtemp(join(tmpdir(), "Canvas SVG "));
+  try {
+    await cp("examples/nexus/src", join(root, "src"), { recursive: true });
+    const project = structuredClone(initial);
+    const entry = "src/pages/Home.tsx";
+    project.layout.boards[0].entry = entry;
+    const css = join(root, "src/tokens.css");
+    await writeFile(css, '.chart { fill: url(#fill); clip-path: url("#clip-1"); }');
+    const previews = new Previews(build);
+    const [home] = (await previews.state(root, project)).previews;
+    expect(home.error).toBeUndefined();
+    const output = previews.get(root, entry, home.revision!);
+    expect(output.css).toContain("url(#fill)");
+    expect(output.css).toContain("url(#clip-1)");
+    for (const invalid of ['@import "#fill";', '.chart { fill: url(https://example.org/a.svg#fill) }']) {
+      await writeFile(css, invalid);
+      const [failed] = (await previews.state(root, project)).previews;
+      expect(failed.error).toContain("Forbidden import");
+      expect(failed.revision).toBe(home.revision);
+    }
+  } finally {
+    await rm(root, { recursive: true, force: true });
+  }
+});
+
 it("watches dependencies, keeps prior output and blocks imports outside src", async () => {
   const root = await mkdtemp(join(tmpdir(), "Canvas "));
   try {

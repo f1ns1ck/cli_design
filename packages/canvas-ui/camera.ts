@@ -844,7 +844,43 @@ export function createCanvas(
     });
   }
 
+  function middlePanMove(screenX: number, screenY: number) {
+    if (!middlePan) return;
+    fitted = false;
+    view = bounded({
+      ...view,
+      x: view.x + (screenX - middlePan.lastScreenX),
+      y: view.y + (screenY - middlePan.lastScreenY),
+    });
+    middlePan.lastScreenX = screenX;
+    middlePan.lastScreenY = screenY;
+    schedulePaint();
+  }
+
+  function middlePanEnd() {
+    if (!middlePan) return;
+    middlePan = undefined;
+    stage.classList.remove("moving");
+    if (paintedView !== view) paintCamera();
+    syncShield();
+    persist();
+  }
+
+  // The shield can receive the rest of a gesture started in a preview.
+  window.addEventListener("pointermove", (event) => {
+    if (!middlePan || event.pointerType !== "mouse") return;
+    if (!(event.buttons & 4)) return middlePanEnd();
+    middlePanMove(event.screenX, event.screenY);
+  }, true);
+  window.addEventListener("pointerup", middlePanEnd, true);
+  window.addEventListener("pointercancel", middlePanEnd, true);
+  window.addEventListener("blur", middlePanEnd);
+  document.addEventListener("visibilitychange", () => {
+    if (document.hidden) middlePanEnd();
+  });
+
   function setTool(nextTool: string) {
+    middlePanEnd();
     tool = nextTool;
     edit = nextTool === "mode";
     if (nextTool !== "mode") {
@@ -1512,26 +1548,8 @@ export function createCanvas(
       stage.classList.add("moving");
       syncShield();
     },
-    middlePanMove(screenX: number, screenY: number) {
-      if (!middlePan) return;
-      fitted = false;
-      view = bounded({
-        ...view,
-        x: view.x + (screenX - middlePan.lastScreenX),
-        y: view.y + (screenY - middlePan.lastScreenY),
-      });
-      middlePan.lastScreenX = screenX;
-      middlePan.lastScreenY = screenY;
-      schedulePaint();
-    },
-    middlePanEnd() {
-      if (!middlePan) return;
-      middlePan = undefined;
-      stage.classList.remove("moving");
-      if (paintedView !== view) paintCamera();
-      syncShield();
-      persist();
-    },
+    middlePanMove,
+    middlePanEnd,
     deleteSelected() {
       if (selectedObjects.size === 0) return false;
       annotations = annotations.filter((a) => !selectedObjects.has(a.id));

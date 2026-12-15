@@ -131,6 +131,7 @@ try {
     "canvas_snapshot",
   ])
     assert.ok(tools[name], name);
+  assert.equal(tools.canvas_get_selection.annotations?.readOnlyHint, true);
   const picked = await request("mcpServer/tool/call", {
     ...target,
     tool: "canvas_get_selection",

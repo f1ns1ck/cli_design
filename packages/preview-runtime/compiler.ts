@@ -95,6 +95,9 @@ export class Previews {
             name: "workspace-only",
             setup(api) {
               api.onResolve({ filter: /.*/ }, (args) => {
+                // CSS url(#id) refers to an inline SVG definition in this iframe.
+                if (args.kind === "url-token" && /^#[\w.:-]+$/.test(args.path))
+                  return { path: args.path, external: true };
                 if (args.path === "react")
                   return { namespace: "react", path: "react" };
                 if (!/^\.{1,2}\//.test(args.path))

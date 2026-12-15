@@ -10,7 +10,7 @@ export function install(nonce: string) {
     addedPhoto: HTMLImageElement | undefined;
   let drag: { x: number; y: number; dx: number; dy: number } | undefined,
     moved = false;
-  let middlePan = false;
+  let panPointer: number | undefined;
   let textOnly = false;
   const overlay = document.createElement("div");
   overlay.style.cssText =
@@ -350,7 +350,9 @@ export function install(nonce: string) {
       if (e.button === 1) {
         e.preventDefault();
         e.stopPropagation();
-        middlePan = true;
+        panPointer = e.pointerId;
+        // Keep receiving the release even when the editor covers the frame.
+        if (e.target instanceof Element) e.target.setPointerCapture(e.pointerId);
         parent.postMessage(
           {
             kind: "middle-pan-start",
@@ -409,7 +411,8 @@ export function install(nonce: string) {
   window.addEventListener(
     "pointermove",
     (e) => {
-      if (middlePan) {
+      if (panPointer === e.pointerId) {
+        if (!(e.buttons & 4)) return endMiddlePan();
         parent.postMessage(
           {
             kind: "middle-pan-move",
@@ -450,10 +453,14 @@ export function install(nonce: string) {
     true,
   );
   const endMiddlePan = () => {
-    if (!middlePan) return;
-    middlePan = false;
+    if (panPointer === undefined) return;
+    panPointer = undefined;
     parent.postMessage({ kind: "middle-pan-end", nonce }, "*");
   };
+  window.addEventListener("blur", endMiddlePan);
+  window.addEventListener("lostpointercapture", (e) => {
+    if (panPointer === e.pointerId) endMiddlePan();
+  }, true);
   window.addEventListener(
     "pointerup",
     () => {
