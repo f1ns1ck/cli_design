@@ -7,7 +7,7 @@ import { pathToFileURL } from "node:url";
 import { createInterface } from "node:readline";
 import assert from "node:assert/strict";
 const dir = await mkdtemp(join(tmpdir(), "Canvas P3 "));
-if (["projects", "layers", "layout", "ask"].includes(process.argv[4])) {
+if (["projects", "layers", "layout", "ask","autosize"].includes(process.argv[4])) {
   execFileSync(process.execPath, ["scripts/nexus.mjs", dir], {
     windowsHide: true,
   });
@@ -72,7 +72,37 @@ try {
     await click("fit");
     await ui.getByText("Холст сохранён", { exact: false }).waitFor();
     assert.ok(await field("panel").isHidden());
-    if (process.argv[4] === "ask") {
+    if(process.argv[4]==="autosize"){
+      const heading=home.locator("h1");
+      await heading.click({position:{x:40,y:20}});
+      const width=field("prop-width");
+      await width.fill("4");await width.fill("41");await width.fill("415");
+      await ui.getByText("Размер сохранён",{exact:true}).waitFor();
+      assert.match(await readFile(file,"utf8"),/width:415/);
+      assert.ok(await width.evaluate(el=>document.activeElement===el));
+      await width.fill("");await width.blur();
+      assert.equal(await width.inputValue(),"415");
+      await width.fill("433");await width.press("Enter");
+      await board("home-mobile").locator('h1[style*="433px"]').waitFor();
+      assert.match(await readFile(file,"utf8"),/width:433/);
+      await click("close");
+      await heading.click({position:{x:40,y:20}});
+      await field("prop-height").fill("208");
+      await click("close");
+      await board("home-mobile").locator('h1[style*="208px"]').waitFor();
+      await page.keyboard.press("Control+z");
+      await board("home-mobile").locator('h1[style*="208px"]').waitFor({state:"detached"});
+      assert.doesNotMatch(await readFile(file,"utf8"),/height:208/);
+      await ui.locator('[data-id="home"] > div').first().click();
+      await field("prop-w").fill("1002");
+      await ui.getByText("Home · 1002 × 640").waitFor();
+      await ui.getByText("Холст сохранён",{exact:false}).waitFor();
+      await page.reload();
+      await ui.getByText("Home · 1002 × 640").waitFor();
+      await heading.waitFor();
+      assert.equal(await heading.evaluate(el=>el.style.width),"433px");
+      console.log("PASS automatic size, focus, second edit, linked preview, close and reload");
+    }else if (process.argv[4] === "ask") {
       await testAsk({ page, ui, home, field, click, tool });
     } else if (process.argv[4] === "layout") {
       await testLayout({ page, ui, home, field, click, file });

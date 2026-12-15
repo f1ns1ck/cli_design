@@ -1491,6 +1491,13 @@ export function createCanvas(
 
   return {
     setTool,
+    resizeBoard(id:string,axis:"w"|"h",value:number){
+      const board=boards.find(b=>b.id===id);
+      if(!board||board[axis]===value)return;
+      board[axis]=value;
+      paint();
+      persist();
+    },
     cancelInteractions() {
       cancelDrag();
       if (minimap.busy()) minimap.toggle();

@@ -727,6 +727,19 @@ export function install(nonce: string) {
         { kind: "computed", styles: inspectStyles(chosen), key: m.key, nonce },
         "*",
       );
+    if(m.type==="saved-size"){
+      for(const node of matches(m.previous)){
+        node.dataset.canvasKey=m.key;
+        if(node===chosen){
+          const saved=document.createElement("div");
+          saved.style.cssText=old??"";
+          Object.assign(saved.style,m.style);
+          old=saved.style.cssText;
+        }else Object.assign(node.style,m.style);
+      }
+      layers();
+      highlight();
+    }
     if (enabled && chosen && m.type === "preview") {
       for (const el of extras.keys()) Object.assign(el.style, m.style);
       Object.assign(chosen.style, m.style);

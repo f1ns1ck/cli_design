@@ -299,7 +299,7 @@ export function locate(
     link: literal(attr(open, "data-design-link")?.initializer),
     alt: literal(alt && ts.isJsxExpression(alt) ? alt.expression : alt),
   };
-  function apply(p: z.infer<typeof change>, pasted?: (key: string) => void) {
+  function apply(p: z.infer<typeof change>, pasted?: (key: string) => void, edited?: (key:string)=>void) {
     let code = original;
     const start = el.getStart(),
       end = el.end;
@@ -465,7 +465,11 @@ export function locate(
       );
     }
     if (!edits.length) throw Error("Нет изменений");
-    if (!attr(open, "data-design-id")) attribute("data-design-id", json(uid()));
+    if (!attr(open, "data-design-id")) {
+      const stable=uid();
+      attribute("data-design-id", json(stable));
+      edited?.(digest(path+"#"+stable));
+    } else edited?.(key);
     for (const e of edits.sort((a, b) => b.a - a.a))
       code = code.slice(0, e.a) + e.value + code.slice(e.b);
     return code;

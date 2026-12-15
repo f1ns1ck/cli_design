@@ -320,6 +320,7 @@ export function registerEditor(
     async (a) => {
       const s = storeFor(a.projectId);
       let undo = "";
+      let edited: { key: string; previewRevision: string } | undefined;
       let pasted: { key: string; previewRevision: string } | undefined;
       const data = await s.update(
         a.expectedRevision,
@@ -333,10 +334,11 @@ export function registerEditor(
           const { root, path, code } = found;
           if (a.change.targetKey && a.selection.instance)
             throw Error("Выберите слой вне повторяющегося шаблона");
+          let editedKey:string|undefined;
           let pastedKey: string | undefined;
           const next = found.apply(a.change, (key) => {
             pastedKey = key;
-          });
+          },key=>{editedKey=key});
           if (Buffer.byteLength(next) > 440000) throw Error("SOURCE_TOO_LARGE");
           undo = await save(root, current, { [path]: code });
           if ((await source(root, path)) !== code)
@@ -348,6 +350,7 @@ export function registerEditor(
               (p) => p.id === a.selection.artboardId,
             );
             if (!p || p.error) throw Error(p?.error || "BUILD_FAILED");
+            if(editedKey&&p.revision)edited={key:editedKey,previewRevision:p.revision};
             if (pastedKey && p.revision)
               pasted = { key: pastedKey, previewRevision: p.revision };
           } catch (e) {
@@ -357,7 +360,7 @@ export function registerEditor(
           }
         },
       );
-      return result({ revision: data.revision, undo, ...(pasted && { pasted }) });
+      return result({ revision: data.revision, undo, ...(edited&&{edited}), ...(pasted && { pasted }) });
     },
   );
   registerAppTool(

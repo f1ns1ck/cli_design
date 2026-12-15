@@ -16,6 +16,7 @@ type Picked = {
 type Request = (name: string, args?: Record<string, unknown>) => Promise<any>;
 type Transaction = (fn: (project: Project) => Promise<void>) => Promise<void>;
 type CanvasBridge = {
+  resizeBoard:(id:string,axis:"w"|"h",value:number)=>void;
   onProbeResult: (probe: IframeProbe) => void;
   middlePanStart: (screenX: number, screenY: number) => void;
   middlePanMove: (screenX: number, screenY: number) => void;
@@ -681,7 +682,27 @@ export function properties(
     popup.querySelector("textarea")?.select();
     if (!inline) popup.querySelector("button")?.focus({ preventScroll: true });
   }
+  let sizeTimer: number | undefined;
+  let queuedSize: (() => Promise<void>) | undefined;
+  let savingSize: Promise<void> | undefined;
+  function cancelSize() {
+    window.clearTimeout(sizeTimer);
+    queuedSize = undefined;
+  }
+  async function flushSize(): Promise<void> {
+    while (savingSize) await savingSize;
+    if (!queuedSize) return;
+    const task = queuedSize;
+    cancelSize();
+    savingSize = task();
+    try {
+      await savingSize;
+    } finally {
+      savingSize = undefined;
+    }
+  }
   function clear() {
+    if(queuedSize)guard(flushSize);
     dismiss();
     get("component-report").textContent = "";
     group = [];
@@ -755,6 +776,27 @@ export function properties(
     const val = (k: string) => get<HTMLInputElement>("prop-" + k).value;
     row(input("x", "X", b.x), input("y", "Y", b.y));
     row(input("w", "Ширина", b.w), input("h", "Высота", b.h));
+    for (const axis of ["w", "h"] as const) {
+      const field = get<HTMLInputElement>("prop-" + axis);
+      let validValue = field.value;
+      field.min = axis === "w" ? "300" : "240";
+      field.max = axis === "w" ? "2560" : "2400";
+      field.title = "Размер сохраняется автоматически";
+      field.oninput = () => {
+        if (field.value && field.validity.valid) {
+          validValue = field.value;
+          canvasBridge?.resizeBoard(b.id, axis, field.valueAsNumber);
+        }
+      };
+      field.onblur = () => {
+        if (!field.value || !field.validity.valid) {
+          field.value = validValue;
+          message(
+            "Допустимый размер от " + field.min + " до " + field.max + " px",
+          );
+        }
+      };
+    }
     row(
       ...[
         ["Desktop", 1440, 960],
@@ -764,6 +806,8 @@ export function properties(
         button(String(label), () => {
           get<HTMLInputElement>("prop-w").value = String(w);
           get<HTMLInputElement>("prop-h").value = String(h);
+          canvasBridge?.resizeBoard(b.id, "w", Number(w));
+          canvasBridge?.resizeBoard(b.id, "h", Number(h));
         }),
       ),
     );
@@ -835,7 +879,7 @@ export function properties(
       remove,
     );
   }
-  function sync(data: Project) {
+  function sync(data: Project,localLayout=false) {
     if (projectId !== data.id) {
       recentPhotos.length = 0;
       if (projectId) {
@@ -864,7 +908,14 @@ export function properties(
       pick = undefined;
     }
     select.value = id;
-    if (!panel.hidden && !history && !pick) board();
+    if(localLayout&&!pick&&!panel.hidden&&!history&&get("prop-w")&&data.layout.boards.some(b=>b.id===id)){
+      base=data.revision;
+      const boardData=data.layout.boards.find(b=>b.id===id)!;
+      for(const axis of ["x","y","w","h"] as const){
+        const field=get<HTMLInputElement>("prop-"+axis);
+        if(document.activeElement!==field)field.value=String(boardData[axis]);
+      }
+    }else if (!panel.hidden && !history && !pick) board();
     else if (pick && data.layout.boards.some((b) => b.id === id))
       base = data.revision;
     ask.sync();
@@ -1248,6 +1299,7 @@ export function properties(
   });
   function restore(forward: boolean, explicit?: string) {
     guard(async () => {
+      await flushSize();
       await transaction(async (p) => {
         const from = forward ? redo : undo,
           to = forward ? undo : redo;
@@ -1766,6 +1818,9 @@ export function properties(
         insert.click();
         return;
       }
+      cancelSize();
+      if(savingSize){guard(async()=>{await savingSize;if(pick===selection)apply.click()});return}
+      if(!Object.keys(patch).length&&!Object.keys(style).length){board();return}
       send("edit", { ...patch, style });
     };
     function field(
@@ -1893,6 +1948,69 @@ export function properties(
       if (container) rest.unshift(photoFields);
       else fields.append(photoFields);
     }
+    const owner = projectId;
+    const pendingAxes = new Set<"width" | "height">();
+    function scheduleSize(axis: "width" | "height") {
+      pendingAxes.add(axis);
+      window.clearTimeout(sizeTimer);
+      queuedSize = async () => {
+        if (current()?.id !== owner) return;
+        const axes = [...pendingAxes];
+        pendingAxes.clear();
+        const dimensions = Object.fromEntries(axes.map((k) => [k, style[k]]));
+        if (!axes.length) return;
+        await transaction(async (p) => {
+          if (p.id !== owner) throw Error("Проект изменился");
+          const previous = selection.key;
+          const result = await call("canvas_edit_element", {
+            selection,
+            expectedRevision: p.revision,
+            change: { action: "edit", style: dimensions },
+          });
+          remember(result.undo);
+          if (!result.edited) return;
+          for (const k of axes) {
+            styles[k] =
+              typeof dimensions[k] === "number"
+                ? dimensions[k] + "px"
+                : String(dimensions[k]);
+            styles[k + "Mode"] =
+              typeof dimensions[k] === "number" ? "px" : String(dimensions[k]);
+          }
+          if (
+            frame.isConnected &&
+            frame.dataset.rev === selection.previewRevision &&
+            frame.parentElement?.dataset.id === selection.artboardId
+          ) {
+            Object.assign(selection, result.edited);
+            frame.dataset.rev = selection.previewRevision;
+            post(frame, {
+              type: "saved-size",
+              previous,
+              key: selection.key,
+              style: Object.fromEntries(
+                axes.map((k) => [
+                  k,
+                  typeof dimensions[k] === "number"
+                    ? dimensions[k] + "px"
+                    : dimensions[k],
+                ]),
+              ),
+            });
+            if (pick === selection) {
+              for (const k of axes) if (!pendingAxes.has(k)) delete style[k];
+              ask.changed();
+              const info = await call("canvas_inspect", { selection });
+              if (pick === selection)
+                source.textContent =
+                  info.hint.path + ":" + info.hint.line + "\n" + info.snippet;
+            }
+          }
+        });
+        if (pick === selection) message("Размер сохранён");
+      };
+      sizeTimer = window.setTimeout(() => guard(flushSize), 450);
+    }
     function size(axis: "width" | "height", title: string) {
       const label = field(axis, title),
         num = label.lastElementChild as HTMLInputElement,
@@ -1914,7 +2032,37 @@ export function properties(
           post(frame, { type: "preview", style: { [axis]: mode.value } });
         }
       };
-      num.addEventListener("input", () => (mode.value = "px"));
+      num.min = "0";
+      num.max = "5000";
+      num.title = "Размер сохраняется автоматически";
+      num.addEventListener("input", () => {
+        if (!num.value || !num.validity.valid) {
+          pendingAxes.delete(axis);
+          delete style[axis];
+          if (!pendingAxes.size) cancelSize();
+          return;
+        }
+        mode.value = "px";
+        scheduleSize(axis);
+      });
+      mode.addEventListener("change", () => {
+        if (mode.value !== "px") scheduleSize(axis);
+      });
+      num.onkeydown = (e) => {
+        if (e.key === "Enter") {
+          e.preventDefault();
+          guard(flushSize);
+        }
+      };
+      num.onblur = () => {
+        if (!num.value || !num.validity.valid) {
+          num.value = styles[axis].endsWith("px")
+            ? String(parseFloat(styles[axis]))
+            : "";
+          mode.value = styles[axis + "Mode"] || "px";
+          post(frame, { type: "preview", style: { [axis]: styles[axis] } });
+        }
+      };
       row(label, mode);
     }
     function expandable(title: string) {
@@ -2226,5 +2374,5 @@ export function properties(
     redo = [];
     if (history) showHistory();
   }
-  return { ready, sync, choose, remember, externalChange };
+  return { ready, sync, choose, remember, externalChange,flushSize };
 }

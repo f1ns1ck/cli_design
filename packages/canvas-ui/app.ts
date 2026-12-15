@@ -99,7 +99,8 @@ const editor = properties(
   call,
   async (fn) => {
     if (dirty) throw Error("Сначала сохраните бриф");
-    if (writing || ping.disabled || canvas.busy())
+    if(writing)await writing;
+    if (ping.disabled || canvas.busy())
       throw Error("Дождитесь сохранения");
     save.disabled = ping.disabled = send.disabled = true;
     try {
@@ -147,7 +148,7 @@ async function saveLayout(project: Project, layout: Layout) {
       JSON.stringify([layout.boards, layout.annotations ?? []])
     )
       editor.remember(previous);
-    editor.sync(current);
+    editor.sync(current,true);
     if (!dirty) status.textContent = "Холст сохранён · v" + current.revision;
   } catch (error) {
     pending = undefined;
@@ -166,6 +167,7 @@ app.onteardown = async () => {
   try {
     await writing;
     await flush(true);
+    await editor.flushSize();
     return {};
   } catch (error) {
     closing = false;
