@@ -1262,6 +1262,9 @@ export function properties(
     )[code];
     if (name) choose(name);
   }
+  function focusCanvas() {
+    get("stage").focus({ preventScroll: true });
+  }
   function clipboardShortcut(e: KeyboardEvent) {
     if (
       !pick || history || !selecting() || e.defaultPrevented || e.isComposing ||
@@ -1326,65 +1329,77 @@ export function properties(
     get(action).onmousedown = e => e.preventDefault();
     get(action).onclick = () => restore(action === "quick-redo");
   }
+  // A second shortcut can arrive before canvas_restore and the preview complete.
+  let restoring: Promise<void> | undefined;
   function restore(forward: boolean, explicit?: string) {
+    const owner = projectId;
+    const run = async () => {
+      if (owner === projectId) await restoreStep(forward, explicit);
+    };
+    const job = (restoring ? restoring.then(run) : run()).catch(e => message(String(e)));
+    restoring = job;
+    void job.then(() => { if (restoring === job) restoring = undefined; });
+  }
+  async function restoreStep(forward: boolean, explicit?: string) {
     if (!explicit && !history && localHistory?.(forward)) {
       message(forward ? "Правка повторена" : "Правка отменена");
       return;
     }
     const active = document.activeElement;
-    const field = active?.matches(dimensionFields) ? active.id : "";
-    const scroll = panel.querySelector(".scroll")!.scrollTop;
-    const start = epoch;
+    const pendingPick = resume?.epoch === epoch ? resume : undefined;
+    const field = active?.matches(dimensionFields) ? active.id : pendingPick?.field ?? "";
+    const scroll = pendingPick?.scroll ?? panel.querySelector(".scroll")!.scrollTop;
     let layer: Picked | undefined;
-    guard(async () => {
-      await flushSize();
-      await transaction(async (p) => {
-        const from = forward ? redo : undo,
-          to = forward ? undo : redo;
-        const key = explicit ?? from.at(-1);
-        if (!key)
-          throw Error(
-            forward ? "Нет действий для повтора" : "Нет действий для отмены",
-          );
-        let back: Step;
-        if (typeof key === "string" || "snapshot" in key) {
-          const snapshot = (
-            await call("canvas_restore", {
-              snapshotId: typeof key === "string" ? key : key.snapshot,
-              expectedRevision: p.revision,
-            })
-          ).undo;
-          if (typeof key === "string") back = snapshot;
-          else {
-            back = { snapshot, before:key.after, after:key.before };
-            if (pick?.key === key.after.key && pick.artboardId === key.after.artboardId &&
-                pick.previewRevision === key.after.previewRevision) layer = key.before;
-          }
-        } else {
-          back = p.layout;
-          await call("canvas_set_layout", {
-            layout: { ...key, camera: p.layout.camera },
+    await flushSize();
+    const selected = pick ?? pendingPick?.layer;
+    const start = epoch;
+    resume = undefined;
+    await transaction(async (p) => {
+      const from = forward ? redo : undo,
+        to = forward ? undo : redo;
+      const key = explicit ?? from.at(-1);
+      if (!key)
+        throw Error(
+          forward ? "Нет действий для повтора" : "Нет действий для отмены",
+        );
+      let back: Step;
+      if (typeof key === "string" || "snapshot" in key) {
+        const snapshot = (
+          await call("canvas_restore", {
+            snapshotId: typeof key === "string" ? key : key.snapshot,
             expectedRevision: p.revision,
-          });
+          })
+        ).undo;
+        if (typeof key === "string") back = snapshot;
+        else {
+          back = { snapshot, before:key.after, after:key.before };
+          if (selected?.key === key.after.key && selected.artboardId === key.after.artboardId &&
+              selected.previewRevision === key.after.previewRevision) layer = key.before;
         }
-        if (explicit !== undefined) {
-          remember(back);
-        } else {
-          from.pop();
-          to.push(back);
-        }
-      });
-      if (history) showHistory();
-      else if (start === epoch && layer) {
-        clear();
-        resume = { layer, field, scroll, epoch };
-        await refreshFrames?.();
-      } else if (["prop-w","prop-h","prop-x","prop-y"].includes(field)) {
-        get(field)?.focus({preventScroll:true});
-        panel.querySelector(".scroll")!.scrollTop = scroll;
-      } else open(false);
-      message("Версия восстановлена");
+      } else {
+        back = p.layout;
+        await call("canvas_set_layout", {
+          layout: { ...key, camera: p.layout.camera },
+          expectedRevision: p.revision,
+        });
+      }
+      if (explicit !== undefined) {
+        remember(back);
+      } else {
+        from.pop();
+        to.push(back);
+      }
     });
+    if (history) showHistory();
+    else if ((start === epoch || (pendingPick && !pick && !panel.hidden)) && layer) {
+      clear();
+      resume = { layer, field, scroll, epoch };
+    } else if (["prop-w","prop-h","prop-x","prop-y"].includes(field)) {
+      get(field)?.focus({preventScroll:true});
+      panel.querySelector(".scroll")!.scrollTop = scroll;
+    } else open(false);
+    await refreshFrames?.();
+    message("Версия восстановлена");
   }
   function showHistory() {
     history = true;
@@ -1561,6 +1576,7 @@ export function properties(
           f.dataset.rev === pick.previewRevision &&
           f.parentElement?.dataset.id === id
         ) {
+          if (!trackingGeometry) focusCanvas();
           trackingGeometry = true;
           for (const key of ["width", "height"]) {
             const value = e.data[key],
@@ -1596,6 +1612,7 @@ export function properties(
           const a = get<HTMLInputElement>("prop-dx"),
             b = get<HTMLInputElement>("prop-dy");
           if (a && b) {
+            if (!trackingGeometry && e.data.dragging) focusCanvas();
             trackingGeometry = e.data.dragging === true;
             a.value = String(x);
             b.value = String(y);
@@ -1681,6 +1698,8 @@ export function properties(
         )
       )
         return;
+      if (e.data.intent === "restore" && (resume?.epoch !== epoch ||
+          resume.layer.key !== key || resume.layer.previewRevision !== frame.dataset.rev)) return;
       for (const other of frames.keys()) if (frame !== other) ready(other);
       canvasBridge?.clearSelection();
       panel.hidden = false;
@@ -1707,11 +1726,8 @@ export function properties(
       group = [...prior, selection];
       ask.changed();
       showTree();
-      // Keyboard events from the sandbox do not bubble to the editor.
-      if (document.activeElement === frame) {
-        panel.tabIndex = -1;
-        panel.focus({ preventScroll: true });
-      }
+      // A prevented pointerdown in the sandbox can leave focus in the outer host.
+      if (!restoreFocus) focusCanvas();
       if (group.length > 1) post(frame, { type: "group", items: prior });
       const token = epoch;
       apply.disabled = true;

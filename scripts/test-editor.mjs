@@ -73,6 +73,10 @@ try {
     await ui.getByText("Холст сохранён", { exact: false }).waitFor();
     assert.ok(await field("panel").isHidden());
     if(process.argv[4]==="autosize"){
+      // Start without focusing any button in the editor: otherwise Fit masks lost focus.
+      await page.reload();
+      await field("isolation").filter({hasText:"4 / 4"}).waitFor({state:"attached"});
+      assert.equal(await page.evaluate(()=>document.activeElement.tagName),"BODY");
       const heading=home.locator("h1");
       await heading.click({position:{x:40,y:20}});
       const width=field("prop-width");
@@ -90,11 +94,9 @@ try {
       const movedSource=await readFile(file,"utf8");
       assert.notEqual(movedSource,originalSource);
       assert.match(movedSource,/translate:/);
-      await ui.locator("#prop-dx").evaluate(el=>el.blur());
+      assert.ok(await field("stage").evaluate(el=>document.hasFocus() && document.activeElement===el));
       const dx = await field("prop-dx").inputValue();
       assert.ok(Number(dx)>0);
-      await home.locator("body").evaluate(el=>{el.tabIndex=-1;el.focus()});
-      assert.ok(await home.locator("body").evaluate(el=>document.hasFocus()));
       await page.keyboard.press("Control+z");
       await ui.getByText("Версия восстановлена",{exact:true}).waitFor();
       assert.equal(await readFile(file,"utf8"),originalSource);
@@ -115,9 +117,12 @@ try {
       await ui.getByText("Размер сохранён",{exact:true}).waitFor();
       assert.ok(await field("apply").isHidden());
       assert.match(await readFile(file,"utf8"),/width:\d+/);
-      await click("quick-undo");
+      await field("stage").click({position:{x:6,y:6}});
+      assert.ok(await field("panel").isHidden());
+      await page.keyboard.press("Control+z");
       await ui.getByText("Версия восстановлена",{exact:true}).waitFor();
       assert.equal(await readFile(file,"utf8"),originalSource);
+      await heading.click({position:{x:40,y:20}});
       await width.waitFor();
       for (const id of ["home", "home-mobile"])
         await board(id).locator("body").evaluate(el=>el.dataset.documentMarker="original");
@@ -146,6 +151,14 @@ try {
       assert.equal(await width.inputValue(),"415");
       await width.fill("433");await width.press("Enter");
       await board("home-mobile").locator('h1[style*="433px"]').waitFor();
+      assert.match(await readFile(file,"utf8"),/width:433/);
+      await page.keyboard.press("Control+z");
+      await page.keyboard.press("Control+z");
+      await home.locator('h1:not([style*="width:"])').waitFor();
+      assert.equal(await readFile(file,"utf8"),originalSource);
+      await page.keyboard.press("Control+Shift+z");
+      await page.keyboard.press("Control+Shift+z");
+      await home.locator('h1[style*="433px"]').waitFor();
       assert.match(await readFile(file,"utf8"),/width:433/);
       await click("close");
       await heading.click({position:{x:40,y:20}});

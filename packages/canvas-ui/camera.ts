@@ -1017,6 +1017,8 @@ export function createCanvas(
       return;
 
     closeInlineEditor(true);
+    // Pointer capture prevents native focus, including when clicking empty space.
+    stage.focus({ preventScroll: true });
 
     // Hand mode, Space, or Middle mouse button: strictly pan, never grab objects.
     if (space || tool === "hand" || e.button === 1) {
