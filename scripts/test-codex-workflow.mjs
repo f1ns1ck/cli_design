@@ -377,6 +377,7 @@ async function checkMessaging(host, server) {
     const home = ui.frameLocator('[data-id="home"] iframe');
     for (const [selector, text, direct] of [
       ['[data-design-id="home-demo"]', "Добавь отступ", false],
+      ["h1", "Не включать в подборку", false],
       ["h1", "Измени цвет заголовка", true],
     ]) {
       await home.locator(selector).click({ modifiers: ["Alt"], position: {x: 24, y: 12} });
@@ -388,9 +389,14 @@ async function checkMessaging(host, server) {
     }
     const lastComments = () => JSON.parse(messages.at(-1).text.split("\n").at(-1)).comments;
     assert.deepEqual(lastComments().map(c => c.text), ["Измени цвет заголовка"]);
-    await field("ask").click();
-    await field("comment-open").filter({hasText: "(2)"}).waitFor();
-    await field("comment-all").click();
+    await field("comment-badge").filter({hasText: "3"}).waitFor();
+    await field("comment-inbox").click();
+    await field("comment-open").filter({hasText: "(3)"}).waitFor();
+    assert.ok(await field("ask-submit").isDisabled());
+    await field("comment-list").getByText("Добавь отступ", {exact:true}).click();
+    await field("comment-list").getByText("Измени цвет заголовка", {exact:true}).click();
+    assert.equal(await field("comment-list").locator("input:checked").count(),2);
+    assert.equal(messages.length,5);
     await field("ask-submit").click();
     await field("ask-composer").waitFor({state:"hidden"});
     assert.equal(messages.length, 6);

@@ -728,6 +728,7 @@ async function testAsk({ page, ui, home, field, click, tool }) {
   assert.equal(context.recalledCommentId, id);
   await item.locator('[data-action="resolve"]').click();
   await field("comment-resolved").filter({ hasText: "(1)" }).waitFor();
+  assert.equal(await field("comment-badge").textContent(),"0");
   assert.ok(await field("ask-fallback").isHidden());
   const resolved = await tool("canvas_get_comments", { status: "resolved" });
   assert.equal(resolved.structuredContent.comments[0].id, id);
@@ -739,9 +740,14 @@ async function testAsk({ page, ui, home, field, click, tool }) {
     await field("comment-chat").waitFor();
     assert.equal(await field("comment-chat").isChecked(), false);
     await field("ask-note").fill(text);
-    if (send) await field("comment-chat").check();
-    await click("comment-save");
-    if (!send) await field("ask-composer").waitFor({state:"hidden"});
+    if (send) {
+      await field("comment-chat").check();
+      await click("comment-save");
+    } else await field("ask-note").press("Control+Enter");
+    if (!send) {
+      await field("ask-composer").waitFor({state:"hidden"});
+      assert.equal(await field("comment-badge").textContent(),"1");
+    }
   }
   await field("ask-fallback").waitFor();
   const prepared = async () => JSON.parse((await field("ask-fallback").inputValue()).split("\n").at(-1)).comments;
@@ -749,7 +755,9 @@ async function testAsk({ page, ui, home, field, click, tool }) {
   await click("ask-close");
   await page.reload();
   await button.waitFor();
-  await click("ask");
+  await field("comment-badge").filter({hasText:"2"}).waitFor();
+  await click("comment-inbox");
+  assert.ok(await field("ask-submit").isDisabled());
   await field("comment-open").filter({hasText:"(2)"}).waitFor();
   await click("comment-all");
   await click("ask-submit");

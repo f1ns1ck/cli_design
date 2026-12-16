@@ -26,6 +26,14 @@ export function installAsk({ app, current, capture, message, call, transaction, 
   let showResolved = false, busy = false, session = 0, request = 0;
   const direct = get<HTMLInputElement>("comment-chat"), all = button("comment-all");
   const checked = new Set<string>();
+  const inboxButton = button("comment-inbox"), badge = get("comment-badge");
+  let inbox = false;
+  function updateCount() {
+    const count = comments.filter(c => !c.resolved).length;
+    badge.textContent = String(count);
+    inboxButton.classList.toggle("has-open", count > 0);
+    inboxButton.setAttribute("aria-label", "Открытые комментарии · " + count);
+  }
   let quick = false, previousDraft = "";
   let target: Target;
   function chooseQuick(value: boolean) {
@@ -42,19 +50,30 @@ export function installAsk({ app, current, capture, message, call, transaction, 
   function controls() {
     const size = note.value.trim().length;
     direct.disabled = note.readOnly = busy;
-    all.disabled = busy;
+    all.disabled = open.disabled = resolved.disabled = busy;
     const native = app?.getHostCapabilities()?.message?.text;
-    submit.textContent = (native ? "Передать в Codex" : "Подготовить для чата") +
-      (checked.size ? " (" + checked.size + ")" : "");
-    save.textContent = quick ? direct.checked ? "Сохранить и передать" : "Добавить в список" : "Сохранить комментарий";
+    submit.textContent = checked.size || inbox
+      ? (native ? "Отправить в чат" : "Подготовить для чата") + (checked.size ? " (" + checked.size + ")" : "")
+      : native ? "Передать в Codex" : "Подготовить для чата";
+    save.textContent = quick ? direct.checked ? native ? "Отправить" : "Подготовить" : "Сохранить" : "Сохранить комментарий";
+    const stale = comments.some(c => c.stale && checked.has(c.id));
+    get("comment-info").textContent = [
+      quick && size > 2000 ? "До 2000 знаков" : "",
+      inbox && !checked.size ? "Отметьте комментарии для отправки." : "",
+      checked.size > 1 ? "Выбрано " + checked.size + " · одно сообщение" : "",
+      stale ? "Устаревшие привязки передаются только как текст. Уточните объект в чате." : "",
+      !native && (direct.checked || checked.size) ? "В браузере вставьте подготовленное сообщение в чат Codex через Ctrl+V." : "",
+    ].filter(Boolean).join(" ");
     save.disabled = busy || !hasTarget(target.selection) || !size || size > 2000;
     save.title = direct.checked ? "Сохранить и передать в чат" : !hasTarget(target.selection) ? "Сначала выберите объект" : "Сохранить в проекте без отправки в чат";
-    submit.disabled = copy.disabled = back.disabled = busy;
+    back.disabled = busy;
+    submit.disabled = copy.disabled = busy || (inbox && !checked.size);
     const count = checked.size || (recalled ? 1 : 0);
     get("comment-count").textContent = size > 2000 ? "Лимит комментария — 2000 знаков" : count ? `В запросе: ${count}` : "";
   }
   function render() {
     const project = current();
+    updateCount();
     if (!project || composer.hidden) return;
     if (recalled && !relevant(recalled.selection, comments).some((c) => c.id === recalled?.id)) {
       recalled = undefined;
@@ -62,7 +81,7 @@ export function installAsk({ app, current, capture, message, call, transaction, 
       invalidateCopy();
     }
     for (const id of checked)
-      if (!comments.some(c => c.id === id && !c.resolved && !c.stale)) checked.delete(id);
+      if (!comments.some(c => c.id === id && !c.resolved)) checked.delete(id);
     back.hidden = !recalled;
     get("ask-summary").textContent = summary(target, project.layout) + (recalled ? `\nКомментарий: ${recalled.text}` : "");
     controls();
@@ -72,7 +91,7 @@ export function installAsk({ app, current, capture, message, call, transaction, 
     open.setAttribute("aria-pressed", String(!showResolved));
     resolved.setAttribute("aria-pressed", String(showResolved));
     list.replaceChildren();
-    const eligible = comments.filter(c => !c.stale && !c.resolved);
+    const eligible = comments.filter(c => !c.resolved);
     all.hidden = showResolved || !eligible.length;
     all.textContent = checked.size ? "Снять выбор (" + checked.size + ")" : "Выбрать все";
     all.onclick = () => {
@@ -94,7 +113,7 @@ export function installAsk({ app, current, capture, message, call, transaction, 
         body = document.createElement("div"), actions = document.createElement("div");
       item.dataset.commentId = c.id;
       item.dataset.stale = String(c.stale);
-      label.textContent = (c.stale ? "Привязка устарела · " : (checked.size ? checked.has(c.id) : recalled?.id === c.id) ? "В запросе · " : "") +
+      label.textContent = (c.stale ? "Уточнить объект · " : (checked.size ? checked.has(c.id) : recalled?.id === c.id) ? "В запросе · " : "") +
         summary(c, project.layout).slice(0, 120);
       body.className = "comment-text";
       body.textContent = c.text;
@@ -107,7 +126,7 @@ export function installAsk({ app, current, capture, message, call, transaction, 
         b.onclick = onClick;
         actions.append(b);
       }
-      if (!c.stale && !c.resolved) {
+      if (!c.resolved) {
         const box = document.createElement("input");
         box.type = "checkbox";
         box.checked = checked.has(c.id);
@@ -119,7 +138,10 @@ export function installAsk({ app, current, capture, message, call, transaction, 
           render();
         };
         item.append(box);
-        action("recall", "Выбрать для Codex", () => recall(c));
+        item.onclick = event => {
+          if (!(event.target as Element).closest("button,input") && !window.getSelection()?.toString()) box.click();
+        };
+        if (!c.stale) action("recall", "Выбрать для Codex", () => recall(c));
       }
       action(c.resolved ? "reopen" : "resolve", c.resolved ? "Открыть снова" : "Решить", () => change(c));
       item.append(label, body, actions);
@@ -132,14 +154,14 @@ export function installAsk({ app, current, capture, message, call, transaction, 
     }
   }
   function changed() {
-    if (composer.hidden || recalled || quick) return;
+    if (composer.hidden || recalled || quick || inbox) return;
     const next = capture();
     if (JSON.stringify(target.selection) !== JSON.stringify(next.selection)) invalidateCopy();
     target = next;
     render();
   }
-  function sync() {
-    if (composer.hidden) return;
+  function sync(localLayout = false) {
+    if (composer.hidden && localLayout && /^\d+$/.test(badge.textContent ?? "")) return;
     changed();
     invalidateCopy();
     if (!busy) void refresh();
@@ -152,22 +174,28 @@ export function installAsk({ app, current, capture, message, call, transaction, 
   }
   async function refresh() {
     const project = current(), ticket = session, seq = ++request;
-    if (!project || composer.hidden) return;
-    status.textContent = "Загрузка комментариев…";
+    if (!project) return;
+    if (!composer.hidden) status.textContent = "Загрузка комментариев…";
     try {
       const data = await readComments(project);
-      if (!active(ticket) || seq !== request) return;
+      if (current()?.id !== project.id || seq !== request) return;
+      if (current()?.revision !== project.revision) return void refresh();
       comments = data;
       status.textContent = "";
       render();
     } catch (e) {
+      if (request === seq && current()?.id === project.id && current()?.revision !== project.revision) return void refresh();
+      if (request === seq) badge.textContent = "!";
       if (active(ticket) && request === seq) status.textContent = "Не удалось загрузить комментарии. " + String(e);
     }
   }
   function close() {
     ++session;
     composer.hidden = true;
-    if (quick) note.value = previousDraft;
+    if (quick || inbox) note.value = previousDraft;
+    inbox = false;
+    composer.classList.remove("inbox");
+    inboxButton.setAttribute("aria-expanded", "false");
     chooseQuick(false);
     checked.clear();
     busy = false;
@@ -177,7 +205,10 @@ export function installAsk({ app, current, capture, message, call, transaction, 
   }
   function reset() {
     close();
+    ++request;
     comments = [];
+    badge.textContent = "…";
+    inboxButton.classList.remove("has-open");
     showResolved = false;
     note.value = "";
     list.replaceChildren();
@@ -203,6 +234,7 @@ export function installAsk({ app, current, capture, message, call, transaction, 
   }
   async function run(job: (check: () => void) => Promise<void>) {
     if (busy || composer.hidden || !current()) return;
+    ++request;
     const ticket = session, projectId = current()!.id, selection = JSON.stringify(target.selection);
     const check = () => {
       if (!active(ticket) || current()?.id !== projectId || JSON.stringify(target.selection) !== selection)
@@ -248,6 +280,11 @@ export function installAsk({ app, current, capture, message, call, transaction, 
           check();
           const result = await call("canvas_add_comment", { ...args, selection, text: draft.trim() });
           added = result.comment.id;
+          if (current()?.id === project.id) {
+            ++request;
+            comments = [result.comment, ...comments.filter(c => c.id !== added)];
+            updateCount();
+          }
         }
       });
       check();
@@ -259,8 +296,16 @@ export function installAsk({ app, current, capture, message, call, transaction, 
       invalidateCopy();
       if (quick && added) {
         message("Комментарий добавлен в список");
-        if (!sendNow) return close();
+        if (!sendNow) {
+          close();
+          void refresh();
+          return;
+        }
         chooseQuick(false);
+        inbox = true;
+        composer.classList.add("inbox");
+        inboxButton.setAttribute("aria-expanded", "true");
+        get("ask-title").textContent = "Комментарии";
         checked.add(added);
         await handoff(true, "", check);
         return;
@@ -299,6 +344,8 @@ export function installAsk({ app, current, capture, message, call, transaction, 
   async function handoff(send: boolean, draft: string, check: () => void) {
     const selected = target, fromComment = recalled;
     const ids = new Set(checked);
+    const staleAtClick = new Set(comments.filter(c => c.stale).map(c => c.id));
+    if (inbox && !ids.size) return;
     await flushLayout();
     check();
     const project = current()!;
@@ -306,7 +353,7 @@ export function installAsk({ app, current, capture, message, call, transaction, 
     check();
     comments = latest;
     render();
-    const batch = latest.filter(c => ids.has(c.id) && !c.stale && !c.resolved);
+    const batch = latest.filter(c => ids.has(c.id) && !c.resolved && c.stale === staleAtClick.has(c.id));
     if (batch.length !== ids.size) throw Error("Один из комментариев устарел. Проверьте выбор.");
     const confirm = () => {
       check();
@@ -352,6 +399,34 @@ export function installAsk({ app, current, capture, message, call, transaction, 
     }
     message("Промпт скопирован в буфер обмена");
   }
+  inboxButton.onclick = () => {
+    if (busy || !current()) return;
+    if (inbox) return close();
+    if (quick && note.value.trim()) {
+      message("Сохраните или закройте текущий комментарий");
+      return;
+    }
+    close();
+    previousDraft = note.value;
+    note.value = "";
+    target = capture();
+    inbox = true;
+    showResolved = false;
+    composer.hidden = false;
+    composer.classList.add("inbox");
+    inboxButton.setAttribute("aria-expanded", "true");
+    get("ask-title").textContent = "Комментарии";
+    list.inert = false;
+    render();
+    list.scrollTop = 0;
+    void refresh();
+  };
+  note.onkeydown = e => {
+    if (quick && e.key === "Enter" && (e.ctrlKey || e.metaKey) && !e.isComposing) {
+      e.preventDefault();
+      save.click();
+    }
+  };
   direct.onchange = controls;
   function annotate(x: number, y: number) {
     if (busy || !current()) return;
@@ -372,7 +447,9 @@ export function installAsk({ app, current, capture, message, call, transaction, 
     note.focus({preventScroll:true});
   }
   button("ask").onclick = () => {
-    if (!composer.hidden) return close();
+    if (busy) return;
+    if (!composer.hidden && !inbox) return close();
+    if (inbox) close();
     if (!current()) return;
     const ticket = ++session;
     composer.hidden = false;

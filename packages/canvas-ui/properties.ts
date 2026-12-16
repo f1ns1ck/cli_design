@@ -941,7 +941,7 @@ export function properties(
     }else if (!panel.hidden && !history && !pick) board();
     else if (pick && data.layout.boards.some((b) => b.id === id))
       base = data.revision;
-    ask.sync();
+    ask.sync(localLayout);
   }
   function open(on: boolean) {
     if (on && !selecting() && tool !== "mode") choose("arrow");
@@ -1313,7 +1313,7 @@ export function properties(
     const item = t.closest<HTMLElement>(".board");
     if (
       t.closest(
-        "nav, #shapes-menu, #ask-composer, .co-inline-editor, .handle",
+        "nav, #comment-inbox, #shapes-menu, #ask-composer, .co-inline-editor, .handle",
       ) ||
       tool !== "arrow" ||
       e.button !== 0 ||

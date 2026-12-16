@@ -906,7 +906,7 @@ export function createCanvas(
   stage.addEventListener(
     "wheel",
     (e) => {
-      if ((e.target as Element).closest("nav, #shapes-menu, #ask-composer"))
+      if ((e.target as Element).closest("nav, #comment-inbox, #shapes-menu, #ask-composer"))
         return;
       e.preventDefault();
       const rect = stage.getBoundingClientRect();
@@ -1012,7 +1012,7 @@ export function createCanvas(
     if (
       drag ||
       e.button > 1 ||
-      target.closest("nav, #shapes-menu, #ask-composer, .co-inline-editor")
+      target.closest("nav, #comment-inbox, #shapes-menu, #ask-composer, .co-inline-editor")
     )
       return;
 
