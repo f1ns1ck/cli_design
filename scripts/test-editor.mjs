@@ -76,11 +76,48 @@ try {
       const heading=home.locator("h1");
       await heading.click({position:{x:40,y:20}});
       const width=field("prop-width");
+      await field("prop-dx").waitFor();
+      const bounds = await heading.boundingBox();
+      await page.mouse.move(bounds.x + 22,bounds.y + 13);
+      await page.mouse.down();
+      await page.mouse.move(bounds.x + 39,bounds.y + 19,{steps:5});
+      await page.mouse.up();
+      await ui.locator("#prop-dx").evaluate(el=>el.blur());
+      const dx = await field("prop-dx").inputValue();
+      assert.ok(Number(dx)>0);
+      await home.locator("body").evaluate(el=>{el.tabIndex=-1;el.focus()});
+      assert.ok(await home.locator("body").evaluate(el=>document.hasFocus()));
+      await page.keyboard.press("Control+z");
+      await ui.getByText("Правка отменена",{exact:true}).waitFor();
+      assert.equal(await field("prop-dx").inputValue(),"0");
+      await page.keyboard.press("Control+Shift+z");
+      await ui.getByText("Правка повторена",{exact:true}).waitFor();
+      assert.equal(await field("prop-dx").inputValue(),dx);
+      await click("quick-undo");
+      for (const id of ["home", "home-mobile"])
+        await board(id).locator("body").evaluate(el=>el.dataset.documentMarker="original");
       await width.fill("4");await width.fill("41");await width.fill("415");
       await ui.getByText("Размер сохранён",{exact:true}).waitFor();
       assert.match(await readFile(file,"utf8"),/width:415/);
       assert.ok(await width.evaluate(el=>document.activeElement===el));
+      await width.press("Control+z");
+      await ui.getByText("Версия восстановлена",{exact:true}).waitFor({timeout:4000});
+      assert.doesNotMatch(await readFile(file,"utf8"),/width:415/);
+      await ui.locator("#prop-width:focus").waitFor();
+      await page.keyboard.press("Control+Shift+z");
+      await ui.locator("#prop-width:focus").waitFor();
+      await home.locator('h1[style*="415px"]').waitFor();
       await width.fill("");await width.blur();
+      assert.equal(await width.inputValue(),"415");
+      await width.fill("419");
+      await width.press("Control+z");
+      assert.equal(await width.inputValue(),"415");
+      await ui.getByText("Правка отменена",{exact:true}).waitFor();
+      await click("quick-redo");
+      assert.equal(await width.inputValue(),"419");
+      await click("quick-undo");
+      await page.waitForTimeout(650);
+      assert.match(await readFile(file,"utf8"),/width:415/);
       assert.equal(await width.inputValue(),"415");
       await width.fill("433");await width.press("Enter");
       await board("home-mobile").locator('h1[style*="433px"]').waitFor();
@@ -97,6 +134,13 @@ try {
       await field("prop-w").fill("1002");
       await ui.getByText("Home · 1002 × 640").waitFor();
       await ui.getByText("Холст сохранён",{exact:false}).waitFor();
+      await field("prop-w").press("Control+z");
+      await ui.getByText("Home · 1002 × 640").waitFor({state:"detached"});
+      await ui.locator("#prop-w:focus").waitFor();
+      await page.keyboard.press("Control+y");
+      await ui.getByText("Home · 1002 × 640").waitFor();
+      for (const id of ["home", "home-mobile"])
+        assert.equal(await board(id).locator("body").getAttribute("data-document-marker"),"original");
       await page.reload();
       await ui.getByText("Home · 1002 × 640").waitFor();
       await heading.waitFor();
@@ -645,7 +689,32 @@ async function testAsk({ page, ui, home, field, click, tool }) {
   assert.ok(await field("ask-fallback").isHidden());
   const resolved = await tool("canvas_get_comments", { status: "resolved" });
   assert.equal(resolved.structuredContent.comments[0].id, id);
-  console.log("PASS Ask Codex, persisted comment, recalled CTA, manual handoff and resolution");
+  await click("ask-close");
+  for (const [layer, text, send] of [
+    [button, "Увеличь кнопку", false], [home.locator("h1"), "Сократи заголовок", true]
+  ]) {
+    await layer.click({ modifiers: ["Alt"], position: {x: 24,y: 12} });
+    await field("comment-chat").waitFor();
+    assert.equal(await field("comment-chat").isChecked(), false);
+    await field("ask-note").fill(text);
+    if (send) await field("comment-chat").check();
+    await click("comment-save");
+    if (!send) await field("ask-composer").waitFor({state:"hidden"});
+  }
+  await field("ask-fallback").waitFor();
+  const prepared = async () => JSON.parse((await field("ask-fallback").inputValue()).split("\n").at(-1)).comments;
+  assert.deepEqual((await prepared()).map(c=>c.text),["Сократи заголовок"]);
+  await click("ask-close");
+  await page.reload();
+  await button.waitFor();
+  await click("ask");
+  await field("comment-open").filter({hasText:"(2)"}).waitFor();
+  await click("comment-all");
+  await click("ask-submit");
+  await field("ask-fallback").waitFor();
+  assert.deepEqual((await prepared()).map(c=>c.text).sort(),["Сократи заголовок","Увеличь кнопку"]);
+  assert.equal(await ui.locator("#comment-list input:checked").count(),2);
+  console.log("PASS Ask Codex, Alt+click, save only, direct, persisted group, batch and resolution");
 }
 
 async function testLayout({ page, ui, home, field, click, file }) {

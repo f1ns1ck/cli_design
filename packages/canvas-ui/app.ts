@@ -37,9 +37,14 @@ let dirty = false;
 const frames = new Map<HTMLIFrameElement, string>();
 const ready = new Set<HTMLIFrameElement>();
 window.addEventListener("message", (e) => {
-  if (e.origin !== "null" || e.data?.kind !== "fixture-ready") return;
+  if (e.origin !== "null" || !["fixture-ready","page-updated"].includes(e.data?.kind)) return;
   for (const [frame, nonce] of frames)
     if (frame.contentWindow === e.source && e.data.nonce === nonce) {
+      if (e.data.kind === "page-updated") {
+        if (e.data.revision !== frame.dataset.updating) return;
+        delete frame.dataset.updating;
+        frame.style.pointerEvents = "";
+      }
       ready.add(frame);
       editor.ready(frame);
       el("isolation").textContent =
@@ -339,9 +344,11 @@ function loadRuntime() {
   }
   return runtime;
 }
+let renderId = 0;
 async function render(data: State) {
   const ticket = session;
-  if (data.id !== current?.id) return;
+  if (data.id !== current?.id || data.revision !== current.revision) return;
+  const job = ++renderId;
   const errors = el("diagnostics");
   errors.textContent = data.previews
     .filter((p) => p.error)
@@ -376,13 +383,32 @@ async function render(data: State) {
         })) as unknown as { js: string; css: string },
       );
     const code = await loadRuntime();
-    if (ticket !== session || !frame.isConnected) return;
+    if (ticket !== session || job !== renderId || data.revision !== current?.revision || !frame.isConnected) return;
     const { js, css } = assets.get(p.revision)!;
+    const bg = data.layout.boards.find((b) => b.id === p.id)?.background ?? "";
+    if (ready.has(frame) && frame.dataset.rev && frame.contentWindow) {
+      frame.dataset.rev = frame.dataset.updating = p.revision;
+      frame.dataset.bg = bg;
+      frame.style.pointerEvents = "none";
+      frame.contentWindow.postMessage({
+        type: "update-page", nonce: frames.get(frame), js, revision: p.revision,
+        css: css + (bg ? "body{background-color:" + bg + "!important}" : ""),
+      }, "*");
+      // A broken page must not leave the preview permanently unresponsive.
+      window.setTimeout(() => {
+        if (frame.isConnected && frame.dataset.updating === p.revision) {
+          delete frame.dataset.updating;
+          delete frame.dataset.rev;
+          frame.style.pointerEvents = "";
+          ready.delete(frame);
+        }
+      }, 3000);
+      continue;
+    }
     const nonce = crypto.randomUUID();
     ready.delete(frame);
     frames.set(frame, nonce);
     frame.dataset.rev = p.revision;
-    const bg = data.layout.boards.find((b) => b.id === p.id)?.background ?? "";
     frame.dataset.bg = bg;
     const check =
       "window.installCanvasPicker('" +

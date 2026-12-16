@@ -287,6 +287,22 @@ iframe {
   box-shadow: 0 14px 36px #0009;
   padding-bottom: 10px;
 }
+#ask-composer.quick {
+  position: fixed;
+  left: clamp(8px, var(--click-x), max(8px, 100cqw - 395px));
+  top: clamp(8px, var(--click-y), max(8px, 100vh - 260px));
+  bottom: auto;
+  transform: none;
+  max-height: min(250px, 95vh);
+}
+#ask-composer.quick :is(#ask-comments,.pair,#comment-count),
+#ask-composer:not(.quick) #comment-direct { display:none; }
+#ask-composer input[type=checkbox] { width:15px; height:15px; margin:0; accent-color:#87bcff; cursor:pointer; }
+#comment-direct { display:flex; align-items:center; gap:6px; cursor:pointer; font-size:12px; }
+#comment-list input { float:left; margin-right:7px !important; }
+#comment-list article:has(input:checked) { background:#85baff15; }
+#comment-list h4 { padding:7px 12px; margin:0; font-size:12px; background:#ffffff08; }
+#comment-all { margin:5px 12px; font-size:12px; }
 #ask-composer .pt {
   padding: 8px 12px;
 }
@@ -491,7 +507,7 @@ button[aria-expanded="true"] {
 #minimap:active {
   cursor: grabbing;
 }
-@container (max-width:940px) {
+@container (max-width:1180px) {
   #scale {
     bottom: 59px;
     right: 8px;

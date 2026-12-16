@@ -374,6 +374,28 @@ async function checkMessaging(host, server) {
     assert.equal(messages.length, 4);
     assert.deepEqual(messages.at(-1), { role: "user", text: draft });
     assert.deepEqual(JSON.parse(draft.split("\n").at(-1)).selection, shared.selection);
+    const home = ui.frameLocator('[data-id="home"] iframe');
+    for (const [selector, text, direct] of [
+      ['[data-design-id="home-demo"]', "Добавь отступ", false],
+      ["h1", "Измени цвет заголовка", true],
+    ]) {
+      await home.locator(selector).click({ modifiers: ["Alt"], position: {x: 24, y: 12} });
+      await field("ask-note").fill(text);
+      if (direct) await field("comment-chat").check();
+      await field("comment-save").click();
+      await field("ask-composer").waitFor({ state: "hidden" });
+      assert.equal(messages.length, direct ? 5 : 4);
+    }
+    const lastComments = () => JSON.parse(messages.at(-1).text.split("\n").at(-1)).comments;
+    assert.deepEqual(lastComments().map(c => c.text), ["Измени цвет заголовка"]);
+    await field("ask").click();
+    await field("comment-open").filter({hasText: "(2)"}).waitFor();
+    await field("comment-all").click();
+    await field("ask-submit").click();
+    await field("ask-composer").waitFor({state:"hidden"});
+    assert.equal(messages.length, 6);
+    assert.deepEqual(lastComments().map(c => c.text).sort(), ["Добавь отступ", "Измени цвет заголовка"]);
+    assert.deepEqual(contexts.at(-1).commentIds.sort(), lastComments().map(c=>c.id).sort());
     await field("close").click();
     await checkTeardown(view, server.call, projectId);
     return {

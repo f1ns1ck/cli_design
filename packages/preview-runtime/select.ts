@@ -324,6 +324,13 @@ export function install(nonce: string) {
     );
   };
   window.addEventListener("keydown", (e) => {
+    if (enabled && e.isTrusted && !e.repeat && !e.altKey &&
+        (e.ctrlKey || e.metaKey) && ["KeyZ", "KeyY"].includes(e.code) &&
+        !(e.target as Element).closest("textarea,input,select,[contenteditable]")) {
+      e.preventDefault();
+      parent.postMessage({kind:"shortcut", nonce, code:e.shiftKey || e.code === "KeyY" ? "Redo" : "Undo"}, "*");
+      return;
+    }
     if (
       !e.isTrusted ||
       e.repeat ||
@@ -440,12 +447,13 @@ export function install(nonce: string) {
         const dx = e.clientX - drag.x,
           dy = e.clientY - drag.y;
         if (!moved && Math.hypot(dx, dy) * zoom < 3) return;
+        const start = !moved;
         moved = true;
         const { x, y } = snap(e, drag, drag.dx, drag.dy);
         chosen.style.translate = x + "px " + y + "px";
         highlight(chosen);
         parent.postMessage(
-          { kind: "move", nonce, key: chosen.dataset.canvasKey, x, y },
+          { kind: "move", nonce, key: chosen.dataset.canvasKey, x, y, start },
           "*",
         );
       } else highlight(target(e) ?? chosen);
@@ -522,6 +530,10 @@ export function install(nonce: string) {
       e.stopImmediatePropagation();
       if (moved) return;
       const node = target(e);
+      if (e.altKey && e.button === 0) {
+        const layer = grips.includes(e.target as HTMLDivElement) ? chosen : node;
+        if (layer) return pick(layer, false, false, "comment", e.clientX, e.clientY);
+      }
       if (node && (node !== chosen || extras.size || e.shiftKey))
         pick(node, e.shiftKey);
     },
@@ -540,6 +552,25 @@ export function install(nonce: string) {
   window.addEventListener("message", (e) => {
     if (e.source !== parent || e.data?.nonce !== nonce) return;
     const m = e.data;
+    // The parent supplies the same compiled page bundle as the first srcdoc.
+    // Keep the sandbox, picker and scroll position across React commits.
+    if (m.type === "update-page") {
+      const x = scrollX, y = scrollY;
+      reset();
+      const committed = new MutationObserver(() => {
+        committed.disconnect();
+        scrollTo({left:x, top:y, behavior:"instant"});
+        layers();
+        parent.postMessage({kind:"page-updated", nonce, revision:m.revision}, "*");
+      });
+      committed.observe(root, {childList:true});
+      document.querySelector("style")!.textContent = m.css;
+      const script = document.createElement("script");
+      script.textContent = m.js;
+      document.body.append(script);
+      script.remove();
+      return;
+    }
     if (m.type === "snap-zoom" && Number.isFinite(m.zoom) && m.zoom >= 0.05 && m.zoom <= 8) {
       zoom = m.zoom;
       return;
@@ -671,8 +702,8 @@ export function install(nonce: string) {
     if (enabled && m.type === "layer-pick") {
       const el = matches(m.key)[m.instance];
       if (el) {
-        el.scrollIntoView({ block: "nearest", inline: "nearest" });
-        pick(el, m.additive, m.reselect);
+        if (!m.restore) el.scrollIntoView({ block: "nearest", inline: "nearest" });
+        pick(el, m.additive, m.reselect, m.restore ? "restore" : "");
       }
     }
     if (enabled && chosen && m.type === "group") {
@@ -727,6 +758,15 @@ export function install(nonce: string) {
         { kind: "computed", styles: inspectStyles(chosen), key: m.key, nonce },
         "*",
       );
+    if (enabled && chosen && m.type === "reset-size" && m.key === chosen.dataset.canvasKey) {
+      const original = document.createElement("div");
+      original.style.cssText = old ?? "";
+      for (const axis of ["width", "height"] as const) {
+        if (m.axes.includes(axis)) chosen.style[axis] = original.style[axis];
+      }
+      highlight();
+      return;
+    }
     if(m.type==="saved-size"){
       for(const node of matches(m.previous)){
         node.dataset.canvasKey=m.key;

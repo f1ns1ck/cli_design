@@ -70,7 +70,10 @@ export function properties(
     history = false,
     epoch = 0,
     base = 0;
-  type Step = string | Layout;
+  type SizeStep = { snapshot: string; before: Picked; after: Picked };
+  type Step = string | Layout | SizeStep;
+  const dimensionFields = "#prop-width,#prop-height,#prop-w,#prop-h,#mode-width,#mode-height";
+  let resume: { layer: Picked; field: string; scroll: number; epoch: number } | undefined;
   let undo: Step[] = [],
     redo: Step[] = [],
     projectId = "";
@@ -94,6 +97,12 @@ export function properties(
       enabled: selecting() && !history,
       textOnly: false,
     });
+    if (resume && resume.epoch === epoch && !panel.hidden &&
+        resume.layer.artboardId === frame.parentElement?.dataset.id &&
+        resume.layer.previewRevision === frame.dataset.rev && !frame.dataset.updating) {
+      post(frame, { type:"layer-pick", key:resume.layer.key, instance:resume.layer.instance ?? 0, restore:true });
+      return;
+    }
     if (
       pick &&
       frame.parentElement?.dataset.id === pick.artboardId &&
@@ -597,7 +606,7 @@ export function properties(
     }
   };
   function contextual(frame: HTMLIFrameElement, data: any) {
-    if (!["contextmenu", "dblclick"].includes(data.intent) || !data.rect)
+    if (!["contextmenu", "dblclick", "comment"].includes(data.intent) || !data.rect)
       return;
     const rect = frame.getBoundingClientRect(),
       scale = rect.width / frame.offsetWidth;
@@ -605,6 +614,8 @@ export function properties(
     const x = inline ? data.rect.left : data.x,
       y = inline ? data.rect.top : data.y;
     if (!Number.isFinite(x) || !Number.isFinite(y)) return;
+    if (data.intent === "comment")
+      return ask.annotate(rect.left + x * scale, rect.top + y * scale);
     if (inline) {
       const field = get<HTMLTextAreaElement>("prop-text");
       if (!field) {
@@ -682,6 +693,8 @@ export function properties(
     popup.querySelector("textarea")?.select();
     if (!inline) popup.querySelector("button")?.focus({ preventScroll: true });
   }
+  let localHistory: ((forward: boolean) => boolean) | undefined;
+  let beginDrag: (() => void) | undefined;
   let sizeTimer: number | undefined;
   let queuedSize: (() => Promise<void>) | undefined;
   let savingSize: Promise<void> | undefined;
@@ -702,6 +715,8 @@ export function properties(
     }
   }
   function clear() {
+    localHistory = undefined;
+    beginDrag = undefined;
     if(queuedSize)guard(flushSize);
     dismiss();
     get("component-report").textContent = "";
@@ -742,6 +757,7 @@ export function properties(
         throw Error("Версия изменилась · выберите объект заново");
       await fn(data);
     });
+    await refreshFrames?.();
     board();
     message(done);
   }
@@ -1198,6 +1214,7 @@ export function properties(
     },
   });
   function shortcut(code: string) {
+    if (code === "Undo" || code === "Redo") return restore(code === "Redo");
     if (code === "KeyM") {
       get("map-toggle").click();
       return;
@@ -1259,7 +1276,8 @@ export function properties(
       !e.altKey &&
       (e.ctrlKey || e.metaKey) &&
       ["KeyZ", "KeyY"].includes(e.code) &&
-      !(e.target as Element).closest("input,textarea,select,[contenteditable]")
+      ((e.target as Element).matches(dimensionFields) ||
+        !(e.target as Element).closest("input,textarea,select,[contenteditable]"))
     ) {
       e.preventDefault();
       restore(e.code === "KeyY" || e.shiftKey);
@@ -1297,7 +1315,20 @@ export function properties(
       open(true);
     } else if (!panel.hidden) open(false);
   });
+  for (const action of ["quick-undo", "quick-redo"]) {
+    get(action).onmousedown = e => e.preventDefault();
+    get(action).onclick = () => restore(action === "quick-redo");
+  }
   function restore(forward: boolean, explicit?: string) {
+    if (!explicit && !history && localHistory?.(forward)) {
+      message(forward ? "Правка повторена" : "Правка отменена");
+      return;
+    }
+    const active = document.activeElement;
+    const field = active?.matches(dimensionFields) ? active.id : "";
+    const scroll = panel.querySelector(".scroll")!.scrollTop;
+    const start = epoch;
+    let layer: Picked | undefined;
     guard(async () => {
       await flushSize();
       await transaction(async (p) => {
@@ -1309,13 +1340,19 @@ export function properties(
             forward ? "Нет действий для повтора" : "Нет действий для отмены",
           );
         let back: Step;
-        if (typeof key === "string") {
-          back = (
+        if (typeof key === "string" || "snapshot" in key) {
+          const snapshot = (
             await call("canvas_restore", {
-              snapshotId: key,
+              snapshotId: typeof key === "string" ? key : key.snapshot,
               expectedRevision: p.revision,
             })
           ).undo;
+          if (typeof key === "string") back = snapshot;
+          else {
+            back = { snapshot, before:key.after, after:key.before };
+            if (pick?.key === key.after.key && pick.artboardId === key.after.artboardId &&
+                pick.previewRevision === key.after.previewRevision) layer = key.before;
+          }
         } else {
           back = p.layout;
           await call("canvas_set_layout", {
@@ -1331,7 +1368,14 @@ export function properties(
         }
       });
       if (history) showHistory();
-      else open(false);
+      else if (start === epoch && layer && field) {
+        clear();
+        resume = { layer, field, scroll, epoch };
+        await refreshFrames?.();
+      } else if (field === "prop-w" || field === "prop-h") {
+        get(field)?.focus({preventScroll:true});
+        panel.querySelector(".scroll")!.scrollTop = scroll;
+      } else open(false);
       message("Версия восстановлена");
     });
   }
@@ -1366,7 +1410,7 @@ export function properties(
       input(
         "snap",
         "Идентификатор снимка",
-        undo.filter((v): v is string => typeof v === "string").at(-1) ?? "",
+        undo.flatMap(v => typeof v === "string" ? [v] : "snapshot" in v ? [v.snapshot] : []).at(-1) ?? "",
         "text",
       ),
     );
@@ -1482,7 +1526,7 @@ export function properties(
           frame.contentWindow === e.source &&
           e.data.nonce === nonce &&
           typeof e.data.code === "string" &&
-          /^(Escape|Key[VHTFPROLAGSM])$/.test(e.data.code)
+          /^(Escape|Undo|Redo|Key[VHTFPROLAGSM])$/.test(e.data.code)
         )
           shortcut(e.data.code);
       return;
@@ -1535,6 +1579,7 @@ export function properties(
           const a = get<HTMLInputElement>("prop-dx"),
             b = get<HTMLInputElement>("prop-dy");
           if (a && b) {
+            if (e.data.start) beginDrag?.();
             a.value = String(x);
             b.value = String(y);
             a.dispatchEvent(new Event("input"));
@@ -1624,6 +1669,9 @@ export function properties(
       panel.hidden = false;
       settings(false);
       inspect.setAttribute("aria-pressed", "true");
+      const restoreFocus = e.data.intent === "restore" && resume?.epoch === epoch &&
+        resume.layer.key === key && resume.layer.previewRevision === frame.dataset.rev ? resume : undefined;
+      resume = undefined;
       const keepCode =
         panel.dataset.tab === "code" && !e.data.additive && !e.data.intent;
       clear();
@@ -1670,6 +1718,10 @@ export function properties(
         pickHint = hint;
         showCSS(styles);
         if (keepCode) tab("code");
+        if (restoreFocus) {
+          get(restoreFocus.field)?.focus({preventScroll:true});
+          panel.querySelector(".scroll")!.scrollTop = restoreFocus.scroll;
+        }
         contextual(frame, e.data);
         ask.changed();
       });
@@ -1950,7 +2002,60 @@ export function properties(
     }
     const owner = projectId;
     const pendingAxes = new Set<"width" | "height">();
+    let cancelled: { axis:"width" | "height"; value:string; mode:string }[] = [];
+    type Offset = [string, string];
+    const moves: Offset[] = [], future: Offset[] = [];
+    const offset = (): Offset => [get<HTMLInputElement>("prop-dx").value, get<HTMLInputElement>("prop-dy").value];
+    beginDrag = () => {
+      moves.push(offset());
+      if (moves.length > 50) moves.shift();
+      future.length = 0;
+      cancelled = [];
+    };
+    localHistory = forward => {
+      if (savingSize || pick !== selection) return false;
+      if (!forward && queuedSize && pendingAxes.size) {
+        cancelSize();
+        cancelled = [...pendingAxes].map(axis => {
+          const num = get<HTMLInputElement>("prop-" + axis);
+          const mode = get<HTMLSelectElement>("mode-" + axis);
+          const prev = {axis, value:num.value, mode:mode.value};
+          num.value = styles[axis].endsWith("px") ? String(Math.round(parseFloat(styles[axis]) * 100) / 100) : "";
+          mode.value = styles[axis + "Mode"] || "px";
+          delete style[axis];
+          return prev;
+        });
+        post(frame, { type:"reset-size", key:selection.key, axes:[...pendingAxes] });
+        pendingAxes.clear();
+        return true;
+      }
+      if (forward && cancelled.length) {
+        for (const {axis, value, mode} of cancelled) {
+          const num = get<HTMLInputElement>("prop-" + axis);
+          const select = get<HTMLSelectElement>("mode-" + axis);
+          num.value = value;
+          select.value = mode;
+          if (mode === "px") num.dispatchEvent(new Event("input"));
+          else select.dispatchEvent(new Event("change"));
+        }
+        return true;
+      }
+      const next = (forward ? future : moves).pop();
+      if (!next) return false;
+      (forward ? moves : future).push(offset());
+      const dx = get<HTMLInputElement>("prop-dx");
+      dx.value = next[0];
+      get<HTMLInputElement>("prop-dy").value = next[1];
+      dx.dispatchEvent(new Event("input"));
+      if (!moves.length && !forward && styles.translate === "none") {
+        delete style.translate;
+        post(frame, {type:"preview", style:{translate:"none"}});
+      }
+      return true;
+    };
     function scheduleSize(axis: "width" | "height") {
+      cancelled = [];
+      future.length = 0;
       pendingAxes.add(axis);
       window.clearTimeout(sizeTimer);
       queuedSize = async () => {
@@ -1967,7 +2072,9 @@ export function properties(
             expectedRevision: p.revision,
             change: { action: "edit", style: dimensions },
           });
-          remember(result.undo);
+          remember(result.edited ? {
+            snapshot:result.undo, before:{...selection}, after:{...selection, ...result.edited}
+          } : result.undo);
           if (!result.edited) return;
           for (const k of axes) {
             styles[k] =
@@ -2057,7 +2164,7 @@ export function properties(
       num.onblur = () => {
         if (!num.value || !num.validity.valid) {
           num.value = styles[axis].endsWith("px")
-            ? String(parseFloat(styles[axis]))
+            ? String(Math.round(parseFloat(styles[axis]) * 100) / 100)
             : "";
           mode.value = styles[axis + "Mode"] || "px";
           post(frame, { type: "preview", style: { [axis]: styles[axis] } });

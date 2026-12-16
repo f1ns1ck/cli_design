@@ -1,7 +1,7 @@
 import type { App } from "@modelcontextprotocol/ext-apps";
 import type { Project } from "../contracts";
 import type { CanvasComment } from "../mcp-server/comments";
-import { askPrompt, hasTarget, relevant, summary, type Target } from "./ask-context";
+import { commentGroup, commentPrompt, askPrompt, hasTarget, relevant, summary, type Target } from "./ask-context";
 import { sendToChat, updateContext } from "./chat";
 
 type Options = {
@@ -24,7 +24,16 @@ export function installAsk({ app, current, capture, message, call, transaction, 
     submit = button("ask-submit"), copy = button("ask-copy");
   let comments: CanvasComment[] = [], recalled: CanvasComment | undefined;
   let showResolved = false, busy = false, session = 0, request = 0;
+  const direct = get<HTMLInputElement>("comment-chat"), all = button("comment-all");
+  const checked = new Set<string>();
+  let quick = false, previousDraft = "";
   let target: Target;
+  function chooseQuick(value: boolean) {
+    quick = value;
+    composer.classList.toggle("quick", value);
+    get("ask-title").textContent = value ? "Комментарий" : "Ask Codex";
+    direct.checked = false;
+  }
   const active = (ticket: number) => ticket === session && !composer.hidden;
   function invalidateCopy() {
     fallback.hidden = true;
@@ -32,10 +41,16 @@ export function installAsk({ app, current, capture, message, call, transaction, 
   }
   function controls() {
     const size = note.value.trim().length;
+    direct.disabled = note.readOnly = busy;
+    all.disabled = busy;
+    const native = app?.getHostCapabilities()?.message?.text;
+    submit.textContent = (native ? "Передать в Codex" : "Подготовить для чата") +
+      (checked.size ? " (" + checked.size + ")" : "");
+    save.textContent = quick ? direct.checked ? "Сохранить и передать" : "Добавить в список" : "Сохранить комментарий";
     save.disabled = busy || !hasTarget(target.selection) || !size || size > 2000;
-    save.title = !hasTarget(target.selection) ? "Сначала выберите объект" : "Сохранить в проекте без отправки в чат";
+    save.title = direct.checked ? "Сохранить и передать в чат" : !hasTarget(target.selection) ? "Сначала выберите объект" : "Сохранить в проекте без отправки в чат";
     submit.disabled = copy.disabled = back.disabled = busy;
-    const count = relevant(target.selection, comments).length;
+    const count = checked.size || (recalled ? 1 : 0);
     get("comment-count").textContent = size > 2000 ? "Лимит комментария — 2000 знаков" : count ? `В запросе: ${count}` : "";
   }
   function render() {
@@ -46,6 +61,8 @@ export function installAsk({ app, current, capture, message, call, transaction, 
       target = capture();
       invalidateCopy();
     }
+    for (const id of checked)
+      if (!comments.some(c => c.id === id && !c.resolved && !c.stale)) checked.delete(id);
     back.hidden = !recalled;
     get("ask-summary").textContent = summary(target, project.layout) + (recalled ? `\nКомментарий: ${recalled.text}` : "");
     controls();
@@ -55,13 +72,29 @@ export function installAsk({ app, current, capture, message, call, transaction, 
     open.setAttribute("aria-pressed", String(!showResolved));
     resolved.setAttribute("aria-pressed", String(showResolved));
     list.replaceChildren();
-    const matches = relevant(target.selection, comments);
-    for (const c of comments.filter((c) => c.resolved === showResolved)) {
+    const eligible = comments.filter(c => !c.stale && !c.resolved);
+    all.hidden = showResolved || !eligible.length;
+    all.textContent = checked.size ? "Снять выбор (" + checked.size + ")" : "Выбрать все";
+    all.onclick = () => {
+      if (checked.size) checked.clear();
+      else for (const c of eligible) checked.add(c.id);
+      invalidateCopy();
+      render();
+    };
+    const group = (c: CanvasComment) => commentGroup(c, project.layout);
+    let lastGroup = "";
+    for (const c of comments.filter(c => c.resolved === showResolved)
+      .sort((a,b) => group(a).localeCompare(group(b)))) {
+      if (lastGroup !== group(c)) {
+        const heading = document.createElement("h4");
+        heading.textContent = lastGroup = group(c);
+        list.append(heading);
+      }
       const item = document.createElement("article"), label = document.createElement("small"),
         body = document.createElement("div"), actions = document.createElement("div");
       item.dataset.commentId = c.id;
       item.dataset.stale = String(c.stale);
-      label.textContent = (c.stale ? "Привязка устарела · " : matches.includes(c) ? "В запросе · " : "") +
+      label.textContent = (c.stale ? "Привязка устарела · " : (checked.size ? checked.has(c.id) : recalled?.id === c.id) ? "В запросе · " : "") +
         summary(c, project.layout).slice(0, 120);
       body.className = "comment-text";
       body.textContent = c.text;
@@ -74,8 +107,20 @@ export function installAsk({ app, current, capture, message, call, transaction, 
         b.onclick = onClick;
         actions.append(b);
       }
-      if (!c.stale && !c.resolved)
+      if (!c.stale && !c.resolved) {
+        const box = document.createElement("input");
+        box.type = "checkbox";
+        box.checked = checked.has(c.id);
+        box.setAttribute("aria-label", "Включить в сообщение: " + c.text.slice(0, 60));
+        box.onchange = () => {
+          if (box.checked) checked.add(c.id);
+          else checked.delete(c.id);
+          invalidateCopy();
+          render();
+        };
+        item.append(box);
         action("recall", "Выбрать для Codex", () => recall(c));
+      }
       action(c.resolved ? "reopen" : "resolve", c.resolved ? "Открыть снова" : "Решить", () => change(c));
       item.append(label, body, actions);
       list.append(item);
@@ -87,7 +132,7 @@ export function installAsk({ app, current, capture, message, call, transaction, 
     }
   }
   function changed() {
-    if (composer.hidden || recalled) return;
+    if (composer.hidden || recalled || quick) return;
     const next = capture();
     if (JSON.stringify(target.selection) !== JSON.stringify(next.selection)) invalidateCopy();
     target = next;
@@ -122,6 +167,9 @@ export function installAsk({ app, current, capture, message, call, transaction, 
   function close() {
     ++session;
     composer.hidden = true;
+    if (quick) note.value = previousDraft;
+    chooseQuick(false);
+    checked.clear();
     busy = false;
     recalled = undefined;
     status.textContent = "";
@@ -187,6 +235,8 @@ export function installAsk({ app, current, capture, message, call, transaction, 
   }
   function change(comment?: CanvasComment) {
     const draft = note.value, { selection } = target;
+    const sendNow = quick && direct.checked;
+    let added: string | undefined;
     void run(async (check) => {
       await transaction(async (project) => {
         check();
@@ -196,7 +246,8 @@ export function installAsk({ app, current, capture, message, call, transaction, 
         } else {
           if (recalled) await validateRecall(recalled, project);
           check();
-          await call("canvas_add_comment", { ...args, selection, text: draft.trim() });
+          const result = await call("canvas_add_comment", { ...args, selection, text: draft.trim() });
+          added = result.comment.id;
         }
       });
       check();
@@ -206,6 +257,14 @@ export function installAsk({ app, current, capture, message, call, transaction, 
         list.scrollTop = 0;
       }
       invalidateCopy();
+      if (quick && added) {
+        message("Комментарий добавлен в список");
+        if (!sendNow) return close();
+        chooseQuick(false);
+        checked.add(added);
+        await handoff(true, "", check);
+        return;
+      }
       await refresh();
     });
   }
@@ -228,6 +287,7 @@ export function installAsk({ app, current, capture, message, call, transaction, 
       const next = { selection: c.selection };
       await share(next, check);
       check();
+      checked.clear();
       recalled = c;
       target = next;
       invalidateCopy();
@@ -238,6 +298,7 @@ export function installAsk({ app, current, capture, message, call, transaction, 
   }
   async function handoff(send: boolean, draft: string, check: () => void) {
     const selected = target, fromComment = recalled;
+    const ids = new Set(checked);
     await flushLayout();
     check();
     const project = current()!;
@@ -245,18 +306,21 @@ export function installAsk({ app, current, capture, message, call, transaction, 
     check();
     comments = latest;
     render();
+    const batch = latest.filter(c => ids.has(c.id) && !c.stale && !c.resolved);
+    if (batch.length !== ids.size) throw Error("Один из комментариев устарел. Проверьте выбор.");
     const confirm = () => {
       check();
       if (current()?.revision !== project.revision || draft !== note.value ||
-          (fromComment && !relevant(selected.selection, latest).some((c) => c.id === fromComment.id)))
+          (!ids.size && fromComment && !relevant(selected.selection, latest).some((c) => c.id === fromComment.id)))
         throw Error("Данные изменились. Проверьте запрос и повторите отправку.");
     };
     confirm();
-    await share(selected, confirm);
+    if (!ids.size) await share(selected, confirm);
     confirm();
-    const text = askPrompt(project, selected, draft, latest, fromComment?.id);
+    const text = ids.size ? commentPrompt(project, batch, draft) : askPrompt(project, selected, draft, fromComment ? [fromComment] : [], fromComment?.id);
     if (send && app?.getHostCapabilities()?.message?.text) {
-      await updateContext(app, { projectId: project.id, selection: selected.selection });
+      await updateContext(app, ids.size ? { projectId: project.id, commentIds: [...ids] } :
+        { projectId: project.id, selection: selected.selection });
       confirm();
       const ticket = session;
       if (await sendToChat(app, text)) {
@@ -288,6 +352,25 @@ export function installAsk({ app, current, capture, message, call, transaction, 
     }
     message("Промпт скопирован в буфер обмена");
   }
+  direct.onchange = controls;
+  function annotate(x: number, y: number) {
+    if (busy || !current()) return;
+    if (quick && note.value.trim()) {
+      message("Сначала сохраните или закройте текущий комментарий");
+      return;
+    }
+    close();
+    previousDraft = note.value;
+    note.value = "";
+    target = capture();
+    chooseQuick(true);
+    composer.style.setProperty("--click-x", x + 12 + "px");
+    composer.style.setProperty("--click-y", y + 12 + "px");
+    composer.hidden = false;
+    list.inert = false;
+    render();
+    note.focus({preventScroll:true});
+  }
   button("ask").onclick = () => {
     if (!composer.hidden) return close();
     if (!current()) return;
@@ -295,7 +378,6 @@ export function installAsk({ app, current, capture, message, call, transaction, 
     composer.hidden = false;
     list.inert = false;
     target = capture();
-    submit.textContent = app?.getHostCapabilities()?.message?.text ? "Передать в Codex" : "Подготовить для чата";
     render();
     void refresh();
     if ("boardIds" in target.selection || !get("share").hidden)
@@ -305,6 +387,8 @@ export function installAsk({ app, current, capture, message, call, transaction, 
     requestAnimationFrame(() => { if (active(ticket)) note.focus(); });
   };
   open.onclick = resolved.onclick = (event) => {
+    checked.clear();
+    invalidateCopy();
     showResolved = event.currentTarget === resolved;
     render();
     list.scrollTop = 0;
@@ -323,5 +407,5 @@ export function installAsk({ app, current, capture, message, call, transaction, 
   get("stage").addEventListener("lostpointercapture", (e) => {
     if (!composer.contains(e.target as Node)) changed();
   });
-  return { changed, close, reset, share: (t?: Target) => share(t, undefined, true), refresh, sync };
+  return { annotate, changed, close, reset, share: (t?: Target) => share(t, undefined, true), refresh, sync };
 }
