@@ -1,0 +1,167 @@
+:root {
+  --ink: #1b2032;
+  --paper: #fffbf2;
+  --accent: #ff6638;
+}
+* {
+  box-sizing: border-box;
+}
+body {
+  margin: 0;
+  background: var(--paper);
+  color: var(--ink);
+  font:
+    16px Arial,
+    sans-serif;
+}
+header,
+nav,
+.session {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+}
+header {
+  padding: 18px 5%;
+}
+strong {
+  font-size: 30px;
+  letter-spacing: -1.6px;
+}
+header span {
+  margin-right: auto;
+  margin-left: 12px;
+  font-size: 14px;
+}
+button {
+  font:
+    bold 14px Arial,
+    sans-serif;
+  color: var(--ink);
+  cursor: pointer;
+  background: transparent;
+  padding: 11px 20px;
+  border: 1px solid;
+  border-radius: 30px;
+}
+button:hover {
+  background: #e8e4da;
+}
+header button,
+button[aria-pressed="true"] {
+  color: var(--paper);
+  background: var(--ink);
+  border-color: var(--ink);
+}
+header button:hover,
+header button[aria-pressed="true"] {
+  background: var(--accent);
+  color: var(--ink);
+}
+section {
+  position: relative;
+  overflow: hidden;
+  background: var(--accent);
+  padding: 4% 5%;
+}
+svg {
+  position: absolute;
+  width: 49%;
+  right: 2%;
+  top: 50%;
+  transform: translateY(-50%);
+}
+small,
+time {
+  font:
+    bold 15px Consolas,
+    monospace;
+  letter-spacing: 1px;
+}
+h1 {
+  margin: 26px 0;
+  font-size: 13vw;
+  line-height: 0.82;
+  letter-spacing: -0.07em;
+}
+p {
+  margin: 0;
+  font-size: 20px;
+  line-height: 1.3;
+  letter-spacing: -0.5px;
+}
+article {
+  padding: 0 5% 18px;
+}
+nav {
+  padding: 22px 0;
+}
+h2 {
+  margin: 0 auto 0 0;
+  font-size: 36px;
+  letter-spacing: -1.8px;
+}
+.session {
+  padding: 15px 0;
+  border-top: 1px solid #c8c6c1;
+}
+time {
+  min-width: 16%;
+}
+.session b {
+  margin-right: auto;
+  font-size: 19px;
+}
+.session span {
+  font-size: 14px;
+}
+@media (max-width: 640px) {
+  header {
+    justify-content: space-between;
+    padding: 15px 6%;
+  }
+  header span {
+    display: none;
+  }
+  strong {
+    font-size: 24px;
+  }
+  section {
+    padding: 26px 6%;
+  }
+  svg {
+    width: min(52%, 210px);
+    right: -4%;
+    top: 61%;
+  }
+  h1 {
+    position: relative;
+    font-size: 20vw;
+    margin: 24px 0 156px;
+  }
+  p {
+    position: relative;
+    font-size: 16px;
+  }
+  article {
+    padding: 0 6%;
+  }
+  nav {
+    gap: 6px;
+  }
+  button {
+    padding: 9px 13px;
+    font-size: 12px;
+  }
+  h2 {
+    font-size: 26px;
+  }
+  small,
+  time,
+  .session span {
+    font-size: 12px;
+  }
+  .session b {
+    font-size: 15px;
+  }
+}
