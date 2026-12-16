@@ -77,23 +77,48 @@ try {
       await heading.click({position:{x:40,y:20}});
       const width=field("prop-width");
       await field("prop-dx").waitFor();
+      const originalSource = await readFile(file,"utf8");
       const bounds = await heading.boundingBox();
       await page.mouse.move(bounds.x + 22,bounds.y + 13);
       await page.mouse.down();
       await page.mouse.move(bounds.x + 39,bounds.y + 19,{steps:5});
+      await page.waitForTimeout(600);
+      assert.equal(await readFile(file,"utf8"),originalSource);
       await page.mouse.up();
+      await ui.getByText("Положение сохранено",{exact:true}).waitFor();
+      assert.ok(await field("apply").isHidden());
+      const movedSource=await readFile(file,"utf8");
+      assert.notEqual(movedSource,originalSource);
+      assert.match(movedSource,/translate:/);
       await ui.locator("#prop-dx").evaluate(el=>el.blur());
       const dx = await field("prop-dx").inputValue();
       assert.ok(Number(dx)>0);
       await home.locator("body").evaluate(el=>{el.tabIndex=-1;el.focus()});
       assert.ok(await home.locator("body").evaluate(el=>document.hasFocus()));
       await page.keyboard.press("Control+z");
-      await ui.getByText("Правка отменена",{exact:true}).waitFor();
+      await ui.getByText("Версия восстановлена",{exact:true}).waitFor();
+      assert.equal(await readFile(file,"utf8"),originalSource);
       assert.equal(await field("prop-dx").inputValue(),"0");
       await page.keyboard.press("Control+Shift+z");
-      await ui.getByText("Правка повторена",{exact:true}).waitFor();
+      await home.locator('h1[style*="translate"]').waitFor();
       assert.equal(await field("prop-dx").inputValue(),dx);
+      assert.equal(await readFile(file,"utf8"),movedSource);
       await click("quick-undo");
+      await home.locator('h1[style*="translate"]').waitFor({state:"detached"});
+      await width.waitFor();
+      const grip=home.locator('[data-resize="e"]');
+      const gr=await grip.boundingBox();
+      await page.mouse.move(gr.x+gr.width/2,gr.y+gr.height/2);
+      await page.mouse.down();
+      await page.mouse.move(gr.x-31,gr.y,{steps:5});
+      await page.mouse.up();
+      await ui.getByText("Размер сохранён",{exact:true}).waitFor();
+      assert.ok(await field("apply").isHidden());
+      assert.match(await readFile(file,"utf8"),/width:\d+/);
+      await click("quick-undo");
+      await ui.getByText("Версия восстановлена",{exact:true}).waitFor();
+      assert.equal(await readFile(file,"utf8"),originalSource);
+      await width.waitFor();
       for (const id of ["home", "home-mobile"])
         await board(id).locator("body").evaluate(el=>el.dataset.documentMarker="original");
       await width.fill("4");await width.fill("41");await width.fill("415");
@@ -131,6 +156,10 @@ try {
       await board("home-mobile").locator('h1[style*="208px"]').waitFor({state:"detached"});
       assert.doesNotMatch(await readFile(file,"utf8"),/height:208/);
       await ui.locator('[data-id="home"] > div').first().click();
+      await field("prop-x").fill("27");
+      await ui.locator('[data-id="home"][style*="left: 27px"]').waitFor();
+      assert.ok(await field("apply").isHidden());
+      await page.waitForTimeout(500);
       await field("prop-w").fill("1002");
       await ui.getByText("Home · 1002 × 640").waitFor();
       await ui.getByText("Холст сохранён",{exact:false}).waitFor();
@@ -144,6 +173,7 @@ try {
       await page.reload();
       await ui.getByText("Home · 1002 × 640").waitFor();
       await heading.waitFor();
+      await ui.locator('[data-id="home"][style*="left: 27px"]').waitFor();
       assert.equal(await heading.evaluate(el=>el.style.width),"433px");
       console.log("PASS automatic size, focus, second edit, linked preview, close and reload");
     }else if (process.argv[4] === "ask") {
@@ -349,8 +379,8 @@ try {
         await page.mouse.up();
         assert.ok(Number(await field("prop-width").inputValue()) < startWidth);
         await page.screenshot({ path: "docs/p4.png" });
-        await click("apply");
-        await field("prop-w").waitFor();
+        await ui.getByText("Размер сохранён",{exact:true}).waitFor();
+        await click("close");
         assert.notEqual(await readFile(file, "utf8"), beforeGroup);
         await undoEdit();
         await heading.click(pos);
@@ -526,7 +556,6 @@ try {
         .getByText("Холст сохранён · v" + resizedData.revision, { exact: true })
         .waitFor();
       await field("prop-w").fill("980");
-      await click("apply");
       await ui.getByText(`Home · 980 × ${initialHome.h}`).waitFor();
       await home.locator("h1").click({ position: { x: 40, y: 20 } });
       await field("prop-text").waitFor();

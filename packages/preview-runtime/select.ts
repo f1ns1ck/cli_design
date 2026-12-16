@@ -447,13 +447,12 @@ export function install(nonce: string) {
         const dx = e.clientX - drag.x,
           dy = e.clientY - drag.y;
         if (!moved && Math.hypot(dx, dy) * zoom < 3) return;
-        const start = !moved;
         moved = true;
         const { x, y } = snap(e, drag, drag.dx, drag.dy);
         chosen.style.translate = x + "px " + y + "px";
         highlight(chosen);
         parent.postMessage(
-          { kind: "move", nonce, key: chosen.dataset.canvasKey, x, y, start },
+          { kind: "move", nonce, key: chosen.dataset.canvasKey, x, y, dragging: true },
           "*",
         );
       } else highlight(target(e) ?? chosen);
@@ -472,6 +471,8 @@ export function install(nonce: string) {
   window.addEventListener(
     "pointerup",
     () => {
+      if (moved && chosen && (drag || sizing))
+        parent.postMessage({kind:"geometry-end", nonce, key:chosen.dataset.canvasKey}, "*");
       endGesture();
       endMiddlePan();
     },
@@ -480,6 +481,8 @@ export function install(nonce: string) {
   window.addEventListener(
     "pointercancel",
     () => {
+      if (moved && chosen && (drag || sizing))
+        parent.postMessage({kind:"geometry-end", nonce, key:chosen.dataset.canvasKey}, "*");
       endGesture();
       endMiddlePan();
     },
@@ -761,7 +764,7 @@ export function install(nonce: string) {
     if (enabled && chosen && m.type === "reset-size" && m.key === chosen.dataset.canvasKey) {
       const original = document.createElement("div");
       original.style.cssText = old ?? "";
-      for (const axis of ["width", "height"] as const) {
+      for (const axis of ["width", "height", "translate"] as const) {
         if (m.axes.includes(axis)) chosen.style[axis] = original.style[axis];
       }
       highlight();

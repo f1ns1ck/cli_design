@@ -16,7 +16,7 @@ type Picked = {
 type Request = (name: string, args?: Record<string, unknown>) => Promise<any>;
 type Transaction = (fn: (project: Project) => Promise<void>) => Promise<void>;
 type CanvasBridge = {
-  resizeBoard:(id:string,axis:"w"|"h",value:number)=>void;
+  resizeBoard:(id:string,axis:"w"|"h"|"x"|"y",value:number)=>void;
   onProbeResult: (probe: IframeProbe) => void;
   middlePanStart: (screenX: number, screenY: number) => void;
   middlePanMove: (screenX: number, screenY: number) => void;
@@ -72,7 +72,7 @@ export function properties(
     base = 0;
   type SizeStep = { snapshot: string; before: Picked; after: Picked };
   type Step = string | Layout | SizeStep;
-  const dimensionFields = "#prop-width,#prop-height,#prop-w,#prop-h,#mode-width,#mode-height";
+  const dimensionFields = "#prop-width,#prop-height,#prop-dx,#prop-dy,#prop-w,#prop-h,#prop-x,#prop-y,#mode-width,#mode-height";
   let resume: { layer: Picked; field: string; scroll: number; epoch: number } | undefined;
   let undo: Step[] = [],
     redo: Step[] = [],
@@ -694,7 +694,7 @@ export function properties(
     if (!inline) popup.querySelector("button")?.focus({ preventScroll: true });
   }
   let localHistory: ((forward: boolean) => boolean) | undefined;
-  let beginDrag: (() => void) | undefined;
+  let trackingGeometry = false;
   let sizeTimer: number | undefined;
   let queuedSize: (() => Promise<void>) | undefined;
   let savingSize: Promise<void> | undefined;
@@ -716,7 +716,8 @@ export function properties(
   }
   function clear() {
     localHistory = undefined;
-    beginDrag = undefined;
+    trackingGeometry = false;
+    apply.hidden = false;
     if(queuedSize)guard(flushSize);
     dismiss();
     get("component-report").textContent = "";
@@ -792,12 +793,16 @@ export function properties(
     const val = (k: string) => get<HTMLInputElement>("prop-" + k).value;
     row(input("x", "X", b.x), input("y", "Y", b.y));
     row(input("w", "Ширина", b.w), input("h", "Высота", b.h));
-    for (const axis of ["w", "h"] as const) {
+    apply.hidden = true;
+    get("prop-name").oninput = () => { apply.hidden = false; };
+    for (const axis of ["w", "h", "x", "y"] as const) {
       const field = get<HTMLInputElement>("prop-" + axis);
       let validValue = field.value;
-      field.min = axis === "w" ? "300" : "240";
-      field.max = axis === "w" ? "2560" : "2400";
-      field.title = "Размер сохраняется автоматически";
+      const position = axis === "x" || axis === "y";
+      field.min = position ? "-100000" : axis === "w" ? "300" : "240";
+      field.max = position ? "100000" : axis === "w" ? "2560" : "2400";
+      if (position) field.step = "any";
+      field.title = "Сохраняется автоматически";
       field.oninput = () => {
         if (field.value && field.validity.valid) {
           validValue = field.value;
@@ -808,7 +813,7 @@ export function properties(
         if (!field.value || !field.validity.valid) {
           field.value = validValue;
           message(
-            "Допустимый размер от " + field.min + " до " + field.max + " px",
+            "Допустимое значение от " + field.min + " до " + field.max + " px",
           );
         }
       };
@@ -831,11 +836,13 @@ export function properties(
     row(
       input("bg", "Фон страницы", bg ?? "#ffffff", "color"),
       button("Из CSS", () => {
+        apply.hidden = false;
         bg = undefined;
         message("Примените для сброса фона");
       }),
     );
     get<HTMLInputElement>("prop-bg").oninput = () => {
+      apply.hidden = false;
       bg = val("bg");
     };
     note(b.entry ?? "Статическая рамка");
@@ -1368,11 +1375,11 @@ export function properties(
         }
       });
       if (history) showHistory();
-      else if (start === epoch && layer && field) {
+      else if (start === epoch && layer) {
         clear();
         resume = { layer, field, scroll, epoch };
         await refreshFrames?.();
-      } else if (field === "prop-w" || field === "prop-h") {
+      } else if (["prop-w","prop-h","prop-x","prop-y"].includes(field)) {
         get(field)?.focus({preventScroll:true});
         panel.querySelector(".scroll")!.scrollTop = scroll;
       } else open(false);
@@ -1532,6 +1539,15 @@ export function properties(
       return;
     }
     if (!selecting() || history) return;
+    if (e.data?.kind === "geometry-end" && trackingGeometry && pick) {
+      for (const [frame, nonce] of frames)
+        if (frame.contentWindow === e.source && nonce === e.data.nonce &&
+            frame.parentElement?.dataset.id === pick.artboardId && pick.key === e.data.key) {
+          trackingGeometry = false;
+          guard(flushSize);
+        }
+      return;
+    }
     if (
       e.data?.kind === "size" &&
       pick &&
@@ -1545,6 +1561,7 @@ export function properties(
           f.dataset.rev === pick.previewRevision &&
           f.parentElement?.dataset.id === id
         ) {
+          trackingGeometry = true;
           for (const key of ["width", "height"]) {
             const value = e.data[key],
               field = get<HTMLInputElement>("prop-" + key);
@@ -1579,7 +1596,7 @@ export function properties(
           const a = get<HTMLInputElement>("prop-dx"),
             b = get<HTMLInputElement>("prop-dy");
           if (a && b) {
-            if (e.data.start) beginDrag?.();
+            trackingGeometry = e.data.dragging === true;
             a.value = String(x);
             b.value = String(y);
             a.dispatchEvent(new Event("input"));
@@ -1719,7 +1736,7 @@ export function properties(
         showCSS(styles);
         if (keepCode) tab("code");
         if (restoreFocus) {
-          get(restoreFocus.field)?.focus({preventScroll:true});
+          if (restoreFocus.field) get(restoreFocus.field)?.focus({preventScroll:true});
           panel.querySelector(".scroll")!.scrollTop = restoreFocus.scroll;
         }
         contextual(frame, e.data);
@@ -1744,8 +1761,12 @@ export function properties(
     repeat: boolean,
   ) {
     const tag = hint.tag;
-    const patch: Record<string, any> = {},
-      style: Record<string, any> = {};
+    // Only non-geometric edits need the manual Apply action.
+    apply.hidden = group.length === 1;
+    const patch: Record<string, any> = {}, style: Record<string, any> = {};
+    function manualEdit() {
+      if (pick === selection) apply.hidden = false;
+    }
     apply.disabled = false;
     share.hidden = false;
     if (group.length > 1) {
@@ -1822,6 +1843,7 @@ export function properties(
       );
     link.value = hint.link ?? "";
     link.onchange = () => {
+      manualEdit();
       patch.link = link.value;
     };
     linkLabel.append(link);
@@ -1932,6 +1954,7 @@ export function properties(
       e.oninput = () => {
         if (!e.value || !e.validity.valid) return;
         const v = options || type === "color" ? e.value : Number(e.value);
+        if (name !== "width" && name !== "height") manualEdit();
         style[name] = v;
         post(frame, {
           type: "preview",
@@ -1952,6 +1975,7 @@ export function properties(
       heading("Текст");
       row(input("text", "Содержание", hint.text, "textarea"));
       get("prop-text").oninput = (e) => {
+        manualEdit();
         patch.text = (e.target as HTMLTextAreaElement).value;
         post(frame, { type: "text", value: patch.text, previous: hint.text });
       };
@@ -1993,6 +2017,7 @@ export function properties(
         active: () => pick === selection && frame.dataset.rev === selection.previewRevision,
         preview: (data) => post(frame, { ...data, key: selection.key }),
         edit: (attributes, values) => {
+          manualEdit();
           Object.assign(patch, attributes);
           Object.assign(style, values);
         },
@@ -2001,61 +2026,54 @@ export function properties(
       else fields.append(photoFields);
     }
     const owner = projectId;
-    const pendingAxes = new Set<"width" | "height">();
-    let cancelled: { axis:"width" | "height"; value:string; mode:string }[] = [];
-    type Offset = [string, string];
-    const moves: Offset[] = [], future: Offset[] = [];
-    const offset = (): Offset => [get<HTMLInputElement>("prop-dx").value, get<HTMLInputElement>("prop-dy").value];
-    beginDrag = () => {
-      moves.push(offset());
-      if (moves.length > 50) moves.shift();
-      future.length = 0;
-      cancelled = [];
-    };
+    type Geometry = "width" | "height" | "translate";
+    const pendingAxes = new Set<Geometry>();
+    let cancelled: { axis:Geometry; value:string; mode:string }[] = [];
+    const dx = () => get<HTMLInputElement>("prop-dx");
+    const dy = () => get<HTMLInputElement>("prop-dy");
     localHistory = forward => {
-      if (savingSize || pick !== selection) return false;
+      if (savingSize || pick !== selection || trackingGeometry) return false;
       if (!forward && queuedSize && pendingAxes.size) {
         cancelSize();
         cancelled = [...pendingAxes].map(axis => {
+          delete style[axis];
+          if (axis === "translate") {
+            const prev = {axis, value:dx().value, mode:dy().value};
+            const [x,y] = styles.translate.split(" ");
+            dx().value = String(parseInt(x) || 0);
+            dy().value = String(parseInt(y) || 0);
+            return prev;
+          }
           const num = get<HTMLInputElement>("prop-" + axis);
           const mode = get<HTMLSelectElement>("mode-" + axis);
           const prev = {axis, value:num.value, mode:mode.value};
           num.value = styles[axis].endsWith("px") ? String(Math.round(parseFloat(styles[axis]) * 100) / 100) : "";
           mode.value = styles[axis + "Mode"] || "px";
-          delete style[axis];
           return prev;
         });
         post(frame, { type:"reset-size", key:selection.key, axes:[...pendingAxes] });
         pendingAxes.clear();
         return true;
       }
-      if (forward && cancelled.length) {
-        for (const {axis, value, mode} of cancelled) {
-          const num = get<HTMLInputElement>("prop-" + axis);
-          const select = get<HTMLSelectElement>("mode-" + axis);
-          num.value = value;
-          select.value = mode;
-          if (mode === "px") num.dispatchEvent(new Event("input"));
-          else select.dispatchEvent(new Event("change"));
+      if (!forward || !cancelled.length) return false;
+      for (const {axis, value, mode} of cancelled) {
+        if (axis === "translate") {
+          dx().value = value;
+          dy().value = mode;
+          dx().dispatchEvent(new Event("input"));
+          continue;
         }
-        return true;
-      }
-      const next = (forward ? future : moves).pop();
-      if (!next) return false;
-      (forward ? moves : future).push(offset());
-      const dx = get<HTMLInputElement>("prop-dx");
-      dx.value = next[0];
-      get<HTMLInputElement>("prop-dy").value = next[1];
-      dx.dispatchEvent(new Event("input"));
-      if (!moves.length && !forward && styles.translate === "none") {
-        delete style.translate;
-        post(frame, {type:"preview", style:{translate:"none"}});
+        const num = get<HTMLInputElement>("prop-" + axis);
+        const select = get<HTMLSelectElement>("mode-" + axis);
+        num.value = value;
+        select.value = mode;
+        if (mode === "px") num.dispatchEvent(new Event("input"));
+        else select.dispatchEvent(new Event("change"));
       }
       return true;
     };
-    function scheduleSize(axis: "width" | "height") {
+    function scheduleSize(axis: Geometry) {
       cancelled = [];
-      future.length = 0;
       pendingAxes.add(axis);
       window.clearTimeout(sizeTimer);
       queuedSize = async () => {
@@ -2114,9 +2132,9 @@ export function properties(
             }
           }
         });
-        if (pick === selection) message("Размер сохранён");
+        if (pick === selection) message(axes.includes("translate") ? "Положение сохранено" : "Размер сохранён");
       };
-      sizeTimer = window.setTimeout(() => guard(flushSize), 450);
+      if (!trackingGeometry) sizeTimer = window.setTimeout(() => guard(flushSize), 450);
     }
     function size(axis: "width" | "height", title: string) {
       const label = field(axis, title),
@@ -2269,9 +2287,10 @@ export function properties(
       ["Верх", "Справа", "Низ", "Слева"],
       true,
     );
-    layoutFields(fields, styles, style, field, input, (values) =>
-      post(frame, { type: "preview", style: values }),
-    );
+    layoutFields(fields, styles, style, field, input, (values) => {
+      manualEdit();
+      post(frame, { type: "preview", style: values });
+    });
     const appearanceMore = expandable("Оформление");
     function swatch(key: string, title: string) {
       const label = field(key, title, undefined, "color"),
@@ -2301,6 +2320,7 @@ export function properties(
       label.append(box);
       if (key === "backgroundColor") {
         const reset = button("×", () => {
+          manualEdit();
           style.backgroundColor = "transparent";
           hex.value = "None";
           box.classList.add("no-fill");
@@ -2415,7 +2435,7 @@ export function properties(
       row(input("href", "Адрес", hint.href ?? "", "url"));
       const address = get<HTMLInputElement>("prop-href");
       address.placeholder = "https://…";
-      address.oninput = () => (patch.href = address.value);
+      address.oninput = () => { manualEdit(); patch.href = address.value; };
     }
     fold("Экспорт", [button("PNG / PDF страницы", showStudio)]);
     const extra = make("div");
@@ -2452,12 +2472,14 @@ export function properties(
     );
     for (const k of ["dx", "dy"])
       get("prop-" + k).oninput = () => {
+        if (![dx(),dy()].every(n => n.value && Number.isInteger(n.valueAsNumber) && Math.abs(n.valueAsNumber) <= 9999)) return;
         style.translate =
           get<HTMLInputElement>("prop-dx").value +
           "px " +
           get<HTMLInputElement>("prop-dy").value +
           "px";
         post(frame, { type: "preview", style: { translate: style.translate } });
+        scheduleSize("translate");
       };
     row(
       button("↑ Родитель", () => post(frame, { type: "up" })),
